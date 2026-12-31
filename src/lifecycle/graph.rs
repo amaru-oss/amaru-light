@@ -30,7 +30,10 @@ use anyhow::{Context, Result};
 use serde_json::json;
 
 pub use entry::stopped_in;
-pub use human::{ReviewEnd, answer, end_retry, end_review, resume_run, suspend_for, waits_on_page};
+pub use human::{
+    ReviewEnd, answer, deliver_guidance, end_retry, end_review, resume_run, suspend_for,
+    waits_on_page,
+};
 pub use older::give_runs;
 pub use publish::{Taken, take_stopped};
 #[cfg(test)]
@@ -68,7 +71,7 @@ const fn mirror(action: SystemAction) -> State {
         SystemAction::Publish | SystemAction::PostAnalysis | SystemAction::PostReview => {
             State::Publishing
         }
-        SystemAction::AwaitReview => State::AwaitingReview,
+        SystemAction::AwaitReview | SystemAction::AwaitGuidance => State::AwaitingReview,
         SystemAction::AddressReview => State::AddressingReview,
         SystemAction::RetryBuild => State::Waiting,
         SystemAction::ReportBuild => State::Publishing,
@@ -107,6 +110,7 @@ fn start_at(
         .graph;
     let of = svc.store.get(ticket)?.context("no such ticket")?;
     refuse_other_item(&graph, item_of(&of))?;
+    refuse_other_talk(&graph, &of)?;
     let picked = at(&graph);
     let first = picked.as_ref().unwrap_or(&graph.start);
     let run = svc.store.together(|| {
@@ -178,6 +182,22 @@ fn refuse_other_item(graph: &Graph, item: Item) -> Result<()> {
     }))
 }
 
+/// Refuse a workflow that waits for messages on a ticket that is not a
+/// discussion, where no message ever reaches the step, and any other workflow
+/// on a discussion, which must never push, open a pull request or touch an
+/// issue.
+fn refuse_other_talk(graph: &Graph, ticket: &Ticket) -> Result<()> {
+    match (graph.discusses(), ticket.is_discussion()) {
+        (true, false) => Err(blocked(
+            "this workflow waits for messages, which only a discussion gets",
+        )),
+        (false, true) => Err(blocked(
+            "the ticket is a discussion, and this workflow does something else",
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// The steps of a run as the planner sees them.
 fn plan_steps(steps: &[StepRun]) -> Vec<Step> {
     steps.iter().map(StepRun::plan).collect()
@@ -220,6 +240,15 @@ fn reviewing<'a>(
 fn handover(outcome: &Outcome) -> Option<&Handover> {
     let given = outcome.kind == OutcomeKind::Handover;
     outcome.handover.as_ref().filter(|_| given)
+}
+
+/// The `await_guidance` step of a discussion that waits for the next message.
+fn waiting_for_message<'a>(graph: &'a Graph, steps: &'a [StepRun]) -> Option<&'a StepRun> {
+    steps.iter().find(|s| {
+        s.status == StepStatus::Waiting
+            && matches!(graph.node(&s.node).map(|n| &n.kind),
+                        Some(NodeKind::System(sys)) if sys.action == SystemAction::AwaitGuidance)
+    })
 }
 
 /// What follows when `step` ends with `outcome`.
@@ -580,7 +609,8 @@ impl Job<'_> {
     /// Nothing is ready to run: wait for the review, or for a person.
     async fn rest(&mut self, run: &Run, graph: &Graph, steps: &[StepRun]) -> Result<()> {
         let open = self.svc.store.interventions(None, Some(run.id), true)?;
-        if reviewing(graph, steps, &open).is_some() {
+        // A discussion's `await_guidance` rests like a review, until a message.
+        if reviewing(graph, steps, &open).is_some() || waiting_for_message(graph, steps).is_some() {
             if self.ticket.state != State::AwaitingReview {
                 self.transition(State::AwaitingReview)?;
             }

@@ -78,6 +78,8 @@ fn workflow_row(r: &Row<'_>) -> rusqlite::Result<Workflow> {
     let id: String = r.get(0)?;
     // It works on a branch that exists already, which an issue has none of.
     let adopts = id == builtin::ADOPT_ID && r.get(4)?;
+    // One that waits for messages runs on discussions, which are not assigned.
+    let graph = graph.filter(|g| !g.discusses());
     Ok(Workflow {
         id,
         repo: r.get(1)?,
@@ -187,9 +189,10 @@ const fn seed(
 }
 
 /// The built-in workflows of this build.
-fn seeds() -> [Seed; 8] {
+fn seeds() -> [Seed; 9] {
     use builtin::{
-        ADOPT, ANALYSIS, BACKPORT, DEFAULT, FIX_BUILD, REPORT_AND_FIX_BUILD, REPORT_BUILD, REVIEW,
+        ADOPT, ANALYSIS, BACKPORT, DEFAULT, DISCUSS, FIX_BUILD, REPORT_AND_FIX_BUILD, REPORT_BUILD,
+        REVIEW,
     };
     [
         seed(DEFAULT, builtin::default_graph()),
@@ -200,6 +203,7 @@ fn seeds() -> [Seed; 8] {
         seed(FIX_BUILD, builtin::fix_build_graph()),
         seed(REPORT_BUILD, builtin::report_build_graph()),
         seed(REPORT_AND_FIX_BUILD, builtin::report_and_fix_build_graph()),
+        seed(DISCUSS, builtin::discuss_graph()),
     ]
 }
 
@@ -527,7 +531,7 @@ impl Store {
             Some(item) if item == row.item => Ok(()),
             Some(_) => bail!("{} {}", flow.name, row.item.unsuited()),
             None => bail!(
-                "{} runs only on the pull requests that Amaru adopts, and is not assigned",
+                "{} runs only on the pull requests that Amaru adopts or on discussions, and is not assigned",
                 flow.name
             ),
         }
@@ -545,6 +549,12 @@ impl Store {
         })?;
         for (item, repo) in rows {
             let item: Item = from_name(&item)?;
+            if graph.discusses() {
+                bail!(InUse(format!(
+                    "{repo} assigns this workflow, and this version waits for messages, \
+                     which only discussions get: assign another one first"
+                )));
+            }
             if item != Item::run_by(graph) {
                 bail!(InUse(format!(
                     "{repo} assigns this workflow, and this version {}: assign another one first",

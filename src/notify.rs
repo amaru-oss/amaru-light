@@ -264,7 +264,14 @@ fn about(ticket: &Ticket, kind: Kind, title: String, description: Option<&str>) 
 }
 
 fn review(ticket: &Ticket, run: Option<(i64, Option<i64>)>) -> Draft {
-    let title = format!("{} waits for a review", ticket.reference());
+    // A discussion at rest has nothing to review: the agent replied and waits
+    // for the next message.
+    let waits = if ticket.is_discussion() {
+        "has a reply"
+    } else {
+        "waits for a review"
+    };
+    let title = format!("{} {waits}", ticket.reference());
     Draft {
         run,
         ..about(ticket, Kind::Review, title, Some(&ticket.title))

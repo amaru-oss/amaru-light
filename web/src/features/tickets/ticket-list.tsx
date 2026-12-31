@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Inbox, Plus, SearchX } from 'lucide-react'
+import { Inbox, MessagesSquare, Plus, SearchX } from 'lucide-react'
 import { EmptyState, ErrorState } from '@/components/app/page'
 import { Pagination } from '@/components/app/pagination'
 import { useShell } from '@/components/app/shell-context'
@@ -36,15 +36,20 @@ export function TicketList({
   filters,
   onFilters,
   fixedRepo = false,
+  fixedGoal = false,
 }: {
   filters: TicketFilters
   onFilters: (next: TicketFilters) => void
   fixedRepo?: boolean
+  /** The list belongs to one goal (e.g. discussions): no goal filter, and its
+   * own empty states. */
+  fixedGoal?: boolean
 }) {
-  const { openClaim } = useShell()
+  const { openClaim, openDiscussion } = useShell()
   const { data: info, isError: infoFailed } = useQuery(infoQuery)
-  // Count in the project the list is filtered to, so the numbers match the rows.
-  const { data: counts } = useQuery(ticketCountsQuery(filters.repo))
+  // Count in the project, and of the kind, the list is filtered to, so the
+  // numbers match the rows.
+  const { data: counts } = useQuery(ticketCountsQuery(filters.repo, filters.kind))
   const page = useQuery({
     ...ticketPageQuery(ticketParams(filters, info?.states)),
     // A group needs the daemon's states: wait for them, or go by the states
@@ -52,7 +57,14 @@ export function TicketList({
     enabled: !filters.group || info !== undefined || infoFailed,
   })
   const data = page.data
-  const filtered = FILTER_KEYS.some((k) => filters[k] && !(fixedRepo && k === 'repo'))
+  const filtered = FILTER_KEYS.some(
+    (k) => filters[k] && !(fixedRepo && k === 'repo') && !(fixedGoal && k === 'kind'),
+  )
+  // The Discussions list keeps its kind when clearing the other filters.
+  const cleared = {
+    repo: fixedRepo ? filters.repo : undefined,
+    kind: fixedGoal ? filters.kind : undefined,
+  }
 
   return (
     <Card className="overflow-hidden">
@@ -61,6 +73,7 @@ export function TicketList({
         info={info}
         infoFailed={infoFailed}
         fixedRepo={fixedRepo}
+        fixedGoal={fixedGoal}
         waiting={counts?.waiting}
         onChange={(next) => onFilters({ ...next, page: undefined })}
       />
@@ -68,6 +81,16 @@ export function TicketList({
         <ErrorState error={page.error} retry={() => void page.refetch()} className="m-4" />
       ) : !data ? (
         <TableSkeleton />
+      ) : !data.total && !filtered && fixedGoal ? (
+        <EmptyState icon={MessagesSquare} title="No discussions yet">
+          Start a conversation with the agent about a project topic.
+          <div className="mt-4">
+            <Button variant="primary" onClick={openDiscussion}>
+              <Plus />
+              Start discussion
+            </Button>
+          </div>
+        </EmptyState>
       ) : !data.total && !filtered ? (
         <EmptyState icon={Inbox} title="No tickets yet">
           Claim an issue, or label one for the daemon to pick up.
@@ -80,10 +103,7 @@ export function TicketList({
         </EmptyState>
       ) : !data.total ? (
         <EmptyState icon={SearchX} title="No tickets match">
-          <Button
-            variant="link"
-            onClick={() => onFilters({ repo: fixedRepo ? filters.repo : undefined })}
-          >
+          <Button variant="link" onClick={() => onFilters(cleared)}>
             Clear the filters
           </Button>
         </EmptyState>

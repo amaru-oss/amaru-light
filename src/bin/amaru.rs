@@ -599,7 +599,10 @@ async fn guide(
         );
         return Ok(());
     }
-    let when = if ticket.state == State::AwaitingReview {
+    let when = if ticket.is_discussion() {
+        // A discussion never checks or pushes: the agent only replies.
+        "replies to it, and a reply being written is cut off and goes on with it"
+    } else if ticket.state == State::AwaitingReview {
         "runs a turn for it, checks and pushes"
     } else {
         "receives it in its next turn, and a running agent is restarted with it"

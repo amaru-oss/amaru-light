@@ -44,8 +44,10 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/tickets/{id}/publish", post(publish))
         .route("/api/tickets/{id}/retry", post(retry))
         .route("/api/tickets/{id}/cancel", post(cancel))
+        .route("/api/tickets/{id}/resolve", post(resolve_discussion))
         .route("/api/tickets/{id}/agent", post(choose_agent))
         .route("/api/tickets/{id}/effort", post(set_effort))
+        .route("/api/discussions", post(start_discussion))
         .route("/api/projects/agent", post(default_agent))
         .route("/api/resolve", get(resolve))
         .route("/api/prs/{owner}/{name}/{number}/adopt", delete(drop_pr))
@@ -153,10 +155,7 @@ pub(super) fn issue_url(svc: &Services, t: &crate::ticket::Ticket, web: &str) ->
 
 pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
     let t = &listed.ticket;
-    let web = svc.settings.daemon.github_url();
-    let issue_url = issue_url(svc, t, &web);
-    let pr_url = pr_url(t, &web);
-    let branch_url = branch_url(svc, t, &web);
+    let (issue_url, pr_url, branch_url) = links(svc, t);
     let agent = svc
         .settings
         .project(&t.repo)
@@ -183,6 +182,21 @@ pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
 fn waits_for_slot(svc: &Services, t: &crate::ticket::Ticket) -> Option<Place> {
     let queued = t.state.needs_slot();
     queued.then(|| svc.slots.place(t.id)).flatten()
+}
+
+/// The issue, pull request and branch links of a ticket. A discussion has no
+/// forge issue, and its branch is a local checkout that is never pushed: it has
+/// none of them.
+fn links(svc: &Services, t: &crate::ticket::Ticket) -> (String, Option<String>, Option<String>) {
+    if t.is_discussion() {
+        return (String::new(), None, None);
+    }
+    let web = svc.settings.daemon.github_url();
+    (
+        issue_url(svc, t, &web),
+        pr_url(t, &web),
+        branch_url(svc, t, &web),
+    )
 }
 
 /// The page of the ticket's pull request, once it has one.
@@ -575,6 +589,48 @@ async fn cancel(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<Ticket
         .await
         .map_err(|e| ApiError::rejected(&e))?;
     Ok(Json(load(&web, id)?))
+}
+
+#[allow(clippy::large_stack_frames)]
+async fn resolve_discussion(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<TicketView> {
+    load(&web, id)?;
+    actions::resolve_discussion(&web.svc, id, "web").map_err(|e| ApiError::rejected(&e))?;
+    Ok(Json(load(&web, id)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct DiscussionBody {
+    repo: String,
+    title: String,
+    #[serde(default)]
+    topic: String,
+    /// The agent to talk with instead of the project's default.
+    #[serde(default)]
+    agent: Option<String>,
+}
+
+async fn start_discussion(State(web): State<Web>, Json(body): Json<DiscussionBody>) -> Response {
+    let agent = body.agent.as_deref().filter(|a| !a.is_empty());
+    let ticket = match actions::start_discussion(
+        &web.svc,
+        &body.repo,
+        &body.title,
+        &body.topic,
+        agent,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => return ApiError::rejected(&e).into_response(),
+    };
+    match load(&web, ticket.id) {
+        Ok(view) => (
+            StatusCode::CREATED,
+            Json(json!({ "outcome": "queued", "ticket": view })),
+        )
+            .into_response(),
+        Err(e) => e.into_response(),
+    }
 }
 
 #[derive(Debug, Deserialize)]

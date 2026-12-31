@@ -40,6 +40,22 @@ pub fn kept_base(branch: &str) -> String {
 /// The fork remote of clones made before `origin` was the fork.
 const OLD_FORK_REMOTE: &str = "fork";
 
+/// What [`Workspace::move_to_base`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refresh {
+    /// The worktree is at the base.
+    Moved,
+    /// The worktree is at the base; its branch had commits of its own at this
+    /// commit, which the branch's reflog still holds.
+    Dropped(String),
+    /// The worktree has changes to tracked files, or an untracked file the
+    /// base has too, and stays where it was.
+    Dirty,
+    /// Git refused the checkout, with this error, and left the worktree as
+    /// it was: an untracked directory where the base has a file, for one.
+    Refused(String),
+}
+
 /// Mirrors under `<state>/repos/<owner>/<name>/mirror`, worktrees next to them.
 #[derive(Clone, Debug)]
 pub struct Workspace {
@@ -372,6 +388,81 @@ impl Workspace {
         }
         exclude_amaru(&mirror).await?;
         Ok(path)
+    }
+
+    /// Move `branch` back to `base_ref` when no worktree has it out, for a
+    /// branch nothing is published from, such as a discussion's: made again,
+    /// it starts from the base as it is now instead of the base it was made
+    /// from. Gives back the commit it was on when that had commits of its own,
+    /// which the branch's reflog still holds; `None` when there was nothing to
+    /// drop.
+    pub async fn restart_branch(
+        &self,
+        target: &Target,
+        branch: &str,
+        base_ref: &str,
+    ) -> Result<Option<String>> {
+        let mirror = self.mirror(&target.upstream);
+        if self
+            .worktree_path(&target.upstream, branch)
+            .join(".git")
+            .exists()
+        {
+            return Ok(None);
+        }
+        let local = format!("refs/heads/{branch}");
+        let Ok(tip) = git(&mirror, &["rev-parse", "--verify", "--quiet", &local]).await else {
+            // No branch yet: `create` makes it from the base.
+            return Ok(None);
+        };
+        ensure_ref(&mirror, base_ref).await?;
+        let own = git(
+            &mirror,
+            &["rev-list", "--count", &format!("{base_ref}..{local}")],
+        )
+        .await?;
+        git(&mirror, &["worktree", "prune"]).await?;
+        git(&mirror, &["branch", "--force", branch, base_ref]).await?;
+        Ok((own.trim() != "0").then(|| tip.trim().to_owned()))
+    }
+
+    /// Check out `branch` in the worktree at `path`, moved to `base_ref`, for
+    /// a branch nothing is published from, such as a discussion's: its next
+    /// turn reads the base as it is now. Only `branch` moves, even when the
+    /// agent left the worktree on another branch, which may hold another
+    /// ticket's unpushed work. The worktree stays as it is when it has changes
+    /// to tracked files, or an untracked file the base would overwrite; other
+    /// untracked files stay in place.
+    pub async fn move_to_base(&self, path: &Path, branch: &str, base_ref: &str) -> Result<Refresh> {
+        let tracked = git(path, &["status", "--porcelain", "--untracked-files=no"]).await?;
+        if !tracked.trim().is_empty() || overwritten_by(path, base_ref).await? {
+            return Ok(Refresh::Dirty);
+        }
+        let local = format!("refs/heads/{branch}");
+        // Empty when the agent deleted or renamed the branch: `checkout -B`
+        // makes it again, and it had no commits to drop.
+        let tip = git(path, &["for-each-ref", "--format=%(objectname)", &local]).await?;
+        let own = if tip.trim().is_empty() {
+            "0".to_owned()
+        } else {
+            git(
+                path,
+                &["rev-list", "--count", &format!("{base_ref}..{local}")],
+            )
+            .await?
+        };
+        let checkout = ["checkout", "--quiet", "-B", branch, base_ref];
+        if let Err(e) = git(path, &[&NO_HOOKS, &checkout[..]].concat()).await {
+            // A refused checkout changes nothing in the worktree, and the move
+            // is only there to read newer code: answering from the code the
+            // worktree has beats failing the turn.
+            return Ok(Refresh::Refused(format!("{e:#}")));
+        }
+        Ok(if own.trim() == "0" {
+            Refresh::Moved
+        } else {
+            Refresh::Dropped(tip.trim().to_owned())
+        })
     }
 
     /// Create a worktree for an adopted PR: fetch the PR's head from
@@ -1097,6 +1188,26 @@ pub fn disk_usage(path: &Path) -> u64 {
             .map(|e| disk_usage(&e.path()))
             .sum()
     })
+}
+
+/// Whether an untracked file of the worktree at `path` is a file `base_ref`
+/// has, which moving to it would overwrite.
+async fn overwritten_by(path: &Path, base_ref: &str) -> Result<bool> {
+    let untracked = git(path, &["ls-files", "-z", "--others", "--exclude-standard"]).await?;
+    let files: Vec<&str> = untracked.split('\0').filter(|f| !f.is_empty()).collect();
+    if files.is_empty() {
+        return Ok(false);
+    }
+    let list = [
+        "--literal-pathspecs",
+        "ls-tree",
+        "-r",
+        "--name-only",
+        base_ref,
+        "--",
+    ];
+    let known = git(path, &[&list[..], &files[..]].concat()).await?;
+    Ok(!known.trim().is_empty())
 }
 
 /// When `git_ref` does not resolve locally, fetch it from `origin` so that a

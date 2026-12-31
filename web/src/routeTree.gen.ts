@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AgentsRouteImport } from './routes/agents'
 import { Route as CostsRouteImport } from './routes/costs'
 import { Route as CronRouteImport } from './routes/cron'
+import { Route as DiscussionsRouteImport } from './routes/discussions'
 import { Route as DiskRouteImport } from './routes/disk'
 import { Route as InsightsRouteImport } from './routes/insights'
 import { Route as McpRouteImport } from './routes/mcp'
@@ -65,6 +66,11 @@ const CostsRoute = CostsRouteImport.update({
 const CronRoute = CronRouteImport.update({
   id: '/cron',
   path: '/cron',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DiscussionsRoute = DiscussionsRouteImport.update({
+  id: '/discussions',
+  path: '/discussions',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DiskRoute = DiskRouteImport.update({
@@ -243,6 +249,7 @@ export interface FileRoutesByFullPath {
   '/agents': typeof AgentsRouteWithChildren
   '/costs': typeof CostsRoute
   '/cron': typeof CronRoute
+  '/discussions': typeof DiscussionsRoute
   '/disk': typeof DiskRoute
   '/insights': typeof InsightsRoute
   '/mcp': typeof McpRouteWithChildren
@@ -281,6 +288,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/costs': typeof CostsRoute
   '/cron': typeof CronRoute
+  '/discussions': typeof DiscussionsRoute
   '/disk': typeof DiskRoute
   '/insights': typeof InsightsRoute
   '/plugins': typeof PluginsRoute
@@ -319,6 +327,7 @@ export interface FileRoutesById {
   '/agents': typeof AgentsRouteWithChildren
   '/costs': typeof CostsRoute
   '/cron': typeof CronRoute
+  '/discussions': typeof DiscussionsRoute
   '/disk': typeof DiskRoute
   '/insights': typeof InsightsRoute
   '/mcp': typeof McpRouteWithChildren
@@ -360,6 +369,7 @@ export interface FileRouteTypes {
     | '/agents'
     | '/costs'
     | '/cron'
+    | '/discussions'
     | '/disk'
     | '/insights'
     | '/mcp'
@@ -398,6 +408,7 @@ export interface FileRouteTypes {
     | '/'
     | '/costs'
     | '/cron'
+    | '/discussions'
     | '/disk'
     | '/insights'
     | '/plugins'
@@ -435,6 +446,7 @@ export interface FileRouteTypes {
     | '/agents'
     | '/costs'
     | '/cron'
+    | '/discussions'
     | '/disk'
     | '/insights'
     | '/mcp'
@@ -475,6 +487,7 @@ export interface RootRouteChildren {
   AgentsRoute: typeof AgentsRouteWithChildren
   CostsRoute: typeof CostsRoute
   CronRoute: typeof CronRoute
+  DiscussionsRoute: typeof DiscussionsRoute
   DiskRoute: typeof DiskRoute
   InsightsRoute: typeof InsightsRoute
   McpRoute: typeof McpRouteWithChildren
@@ -518,6 +531,13 @@ declare module '@tanstack/react-router' {
       path: '/cron'
       fullPath: '/cron'
       preLoaderRoute: typeof CronRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/discussions': {
+      id: '/discussions'
+      path: '/discussions'
+      fullPath: '/discussions'
+      preLoaderRoute: typeof DiscussionsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/disk': {
@@ -825,6 +845,7 @@ const rootRouteChildren: RootRouteChildren = {
   AgentsRoute: AgentsRouteWithChildren,
   CostsRoute: CostsRoute,
   CronRoute: CronRoute,
+  DiscussionsRoute: DiscussionsRoute,
   DiskRoute: DiskRoute,
   InsightsRoute: InsightsRoute,
   McpRoute: McpRouteWithChildren,

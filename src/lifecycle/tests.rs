@@ -161,6 +161,384 @@ async fn analyzes_a_labelled_issue_and_comments() {
     assert!(!forge.labels.contains(&(1, WORKING_LABEL.to_owned())));
 }
 
+/// Start a discussion and drive its first turn: it replies once and rests at
+/// `await_guidance` (shown `AWAITING_REVIEW`).
+async fn start_and_drive_discussion(fake: &Fake) -> Ticket {
+    let ticket = crate::actions::start_discussion(
+        &fake.svc,
+        "me/app",
+        "Explore caching",
+        "mind the TTLs",
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(ticket.is_discussion());
+    assert_eq!(ticket.body, "mind the TTLs");
+    drive(fake, ticket).await
+}
+
+/// A discussion runs on the Discuss workflow and rests without touching a forge
+/// issue or opening a pull request: it has no issue behind its number.
+#[tokio::test]
+async fn a_discussion_rests_without_touching_the_forge() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    // Its run, resting at `await_guidance`, says the same.
+    assert_eq!(
+        crate::lifecycle::disagreement(&fake.svc, &ticket).unwrap(),
+        None
+    );
+    let run = fake.svc.store.active_run(ticket.id).unwrap().unwrap();
+    let steps = fake.svc.store.steps(run.id).unwrap();
+    assert!(steps.iter().any(|s| s.node == "await_guidance"));
+    assert_eq!(ticket.pr_number(), None);
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    assert!(events.iter().any(|e| e.kind == "AGENT_TURN"));
+    assert!(!fake.upstream_has(&ticket.branch.clone().unwrap()).await);
+    assert!(fake.forge.state().prs.is_empty());
+    assert!(fake.forge.state().comments.is_empty());
+    assert!(fake.forge.state().labels.is_empty());
+}
+
+/// A discussion's run that rests at `await_guidance` says the ticket awaits
+/// the next message (`AWAITING_REVIEW`), like a run that waits for a review:
+/// a ticket stored in another state disagrees with it.
+#[tokio::test]
+async fn a_resting_discussion_run_says_it_awaits_a_message() {
+    let fake = Fake::new("").await;
+    let mut ticket = start_and_drive_discussion(&fake).await;
+    ticket.state = State::Implementing;
+    fake.svc.store.save(&mut ticket).unwrap();
+    let said = crate::lifecycle::disagreement(&fake.svc, &ticket).unwrap();
+    assert_eq!(said, Some(State::AwaitingReview));
+}
+
+/// A discussion pushes nothing: in a project with a fork it neither checks
+/// nor makes the fork, so its turns make no GitHub call for it.
+#[tokio::test]
+async fn a_discussion_needs_no_fork() {
+    let fake = Fake::with_project("", FORK).await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let forge = fake.forge.state();
+    assert!(forge.forks_created.is_empty(), "{:?}", forge.forks_created);
+    assert_eq!(forge.fork_checks, 0);
+}
+
+/// A discussion reopened after its worktree went reads the code as it is
+/// now, not as it was when it started, even with a commit the agent left on
+/// its branch (the scripted agent commits each step): a discussion publishes
+/// none.
+#[tokio::test]
+async fn a_reopened_discussion_reads_the_base_as_it_is_now() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    crate::actions::resolve_discussion(&fake.svc, ticket.id, "op").unwrap();
+    // The sweep removes the worktree of a finished ticket; its branch stays.
+    let worktree = ticket.worktree.clone().unwrap();
+    fake.svc
+        .workspace
+        .remove("me/app", &worktree)
+        .await
+        .unwrap();
+    let mut gone = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    gone.worktree = None;
+    fake.svc.store.save(&mut gone).unwrap();
+    fake.upstream_commit("later.txt", "merged since").await;
+    crate::actions::guide(&fake.svc, ticket.id, "and now?", "op")
+        .await
+        .unwrap();
+    let replied = drive(&fake, fake.svc.store.get(ticket.id).unwrap().unwrap()).await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    let worktree = replied.worktree.unwrap();
+    assert!(worktree.join("later.txt").exists(), "the old code was read");
+}
+
+/// A discussion that stays open reads the code as it is at each turn, not as
+/// it was when its worktree was made: `main` moves between two messages,
+/// without Resolve, and the next reply sees the new file.
+#[tokio::test]
+async fn an_open_discussion_reads_the_base_as_it_is_at_each_turn() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    fake.upstream_commit("later.txt", "merged since").await;
+    assert!(!worktree.join("later.txt").exists());
+    let replied = message_and_reply(&fake, ticket.id, "and now?").await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    assert_eq!(replied.worktree.as_ref(), Some(&worktree));
+    assert_eq!(fake.prompts().len(), 2, "the message got no reply");
+    assert!(worktree.join("later.txt").exists(), "the old code was read");
+}
+
+/// A new file the agent left in a discussion's worktree, such as a note, does
+/// not keep it on old code: the file stays and the base still arrives.
+#[tokio::test]
+async fn an_open_discussion_with_an_untracked_file_still_moves_to_the_base() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    std::fs::write(worktree.join("scratch.txt"), "a sketch").unwrap();
+    fake.upstream_commit("later.txt", "merged since").await;
+    let replied = message_and_reply(&fake, ticket.id, "and now?").await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    assert!(worktree.join("scratch.txt").exists(), "the note was lost");
+    assert!(worktree.join("later.txt").exists(), "the old code was read");
+}
+
+/// A new file that the base has too is not overwritten: the worktree stays
+/// where it is, and the file keeps what was written in it.
+#[tokio::test]
+async fn an_open_discussion_keeps_a_new_file_the_base_would_overwrite() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    std::fs::write(worktree.join("later.txt"), "a sketch").unwrap();
+    fake.upstream_commit("later.txt", "merged since").await;
+    let replied = message_and_reply(&fake, ticket.id, "and now?").await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    let kept = std::fs::read_to_string(worktree.join("later.txt")).unwrap();
+    assert_eq!(kept, "a sketch");
+}
+
+/// The refresh moves only the discussion's own branch. An agent that checked
+/// out another ticket's branch to read it leaves that branch, with its
+/// unpushed commit, as it was, and the worktree goes back to its own branch.
+#[tokio::test]
+async fn refreshing_a_discussion_leaves_another_branch_it_checked_out() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    let own = ticket.branch.clone().unwrap();
+    run_git(&worktree, &["checkout", "-q", "-b", "amaru/5-fix"]).await;
+    std::fs::write(worktree.join("fix.txt"), "work of ticket 5").unwrap();
+    run_git(&worktree, &["add", "fix.txt"]).await;
+    let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    run_git(
+        &worktree,
+        &[&id[..], &["commit", "-qm", "unpushed"]].concat(),
+    )
+    .await;
+    let fix = run_git(&worktree, &["rev-parse", "amaru/5-fix"]).await;
+    fake.upstream_commit("later.txt", "merged since").await;
+    let replied = message_and_reply(&fake, ticket.id, "and now?").await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    assert_eq!(run_git(&worktree, &["rev-parse", "amaru/5-fix"]).await, fix);
+    let head = run_git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+    assert_eq!(head, own);
+    assert!(worktree.join("later.txt").exists(), "the old code was read");
+    assert!(!worktree.join("fix.txt").exists());
+}
+
+/// A discussion whose branch the agent deleted, from a detached `HEAD`, still
+/// replies to the next message, back on its own branch at the base.
+#[tokio::test]
+async fn a_discussion_whose_branch_was_deleted_still_replies() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    let own = ticket.branch.clone().unwrap();
+    run_git(&worktree, &["checkout", "-q", "--detach"]).await;
+    run_git(&worktree, &["branch", "-q", "-D", &own]).await;
+    fake.upstream_commit("later.txt", "merged since").await;
+    let replied = message_and_reply(&fake, ticket.id, "and now?").await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    assert_eq!(fake.prompts().len(), 2, "the message got no reply");
+    let head = run_git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+    assert_eq!(head, own);
+    assert!(worktree.join("later.txt").exists(), "the old code was read");
+}
+
+/// A checkout git refuses, here for an untracked directory where the base
+/// now has a file, keeps the code the worktree has instead of failing the
+/// turn: the person still gets a reply.
+#[tokio::test]
+async fn a_discussion_git_cannot_move_still_replies() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    std::fs::create_dir(worktree.join("notes")).unwrap();
+    std::fs::write(worktree.join("notes/a.md"), "a sketch").unwrap();
+    fake.upstream_commit("notes", "a file now").await;
+    let replied = message_and_reply(&fake, ticket.id, "and now?").await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    assert_eq!(fake.prompts().len(), 2, "the message got no reply");
+    assert!(worktree.join("notes/a.md").exists(), "the note was lost");
+}
+
+/// Only a discussion runs a workflow that waits for messages, and a
+/// discussion runs nothing else: an issue would wait forever at
+/// `await_guidance`, and a discussion must never push or open a pull request.
+#[tokio::test]
+async fn only_a_discussion_runs_a_workflow_that_waits_for_messages() {
+    use crate::workflow::builtin::{DEFAULT_ID, DISCUSS_ID};
+    let fake = Fake::new("").await;
+    let issue = fake.claim(1).await;
+    let on_issue = crate::lifecycle::start_run(&fake.svc, issue.id, DISCUSS_ID, 1);
+    let error = format!("{:#}", on_issue.unwrap_err());
+    assert!(error.contains("only a discussion gets"), "{error}");
+    let d = fake.svc.store.test_discussion("Caching?").unwrap();
+    let on_discussion = crate::lifecycle::start_run(&fake.svc, d.id, DEFAULT_ID, 1);
+    let error = format!("{:#}", on_discussion.unwrap_err());
+    assert!(error.contains("the ticket is a discussion"), "{error}");
+    assert!(fake.svc.store.active_run(d.id).unwrap().is_none());
+}
+
+/// A discussion the scheduler picks up between its creation and the start of
+/// its Discuss run gets that run: never the Default workflow, which would run
+/// the implementation agent, push its branch and open a pull request.
+#[tokio::test]
+async fn a_discussion_without_its_run_starts_the_discuss_workflow() {
+    let fake = Fake::new("").await;
+    let ticket = fake.svc.store.test_discussion("Explore caching").unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let query = crate::db::RunQuery {
+        ticket: Some(ticket.id),
+        limit: 10,
+        ..crate::db::RunQuery::default()
+    };
+    let runs = fake.svc.store.runs(&query).unwrap().0;
+    let workflows: Vec<&str> = runs.iter().map(|r| r.workflow_id.as_str()).collect();
+    assert_eq!(workflows, [crate::workflow::builtin::DISCUSS_ID]);
+    assert!(!fake.upstream_has("amaru/discuss-1").await);
+    assert!(fake.forge.state().prs.is_empty());
+    assert!(fake.forge.state().comments.is_empty());
+}
+
+/// A message settles the wait so the discussion replies again; resolving ends
+/// it and its run. The second reply resumes the first turn's session, so the
+/// agent keeps the whole thread rather than starting over each turn.
+#[tokio::test]
+async fn a_message_loops_the_discussion_and_resolving_ends_it() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    // The first turn started and kept the ticket's own session.
+    assert_eq!(ticket.session_id.as_deref(), Some("sess-1"));
+    crate::actions::guide(&fake.svc, ticket.id, "what about eviction?", "op")
+        .await
+        .unwrap();
+    assert!(crate::lifecycle::deliver_guidance(&fake.svc, ticket.id).unwrap());
+    let mut again = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    again.state = State::Implementing;
+    fake.svc.store.save(&mut again).unwrap();
+    let again = drive(&fake, again).await;
+    assert_eq!(again.state, State::AwaitingReview);
+    let delivered = fake.svc.store.events(again.id, 0).unwrap();
+    assert!(delivered.iter().any(|e| e.kind == "GUIDANCE_DELIVERED"));
+    // The discussion runs in one continuous session: the reply after the message
+    // resumes it (`SessionMode::Continue`) instead of a fresh session per turn.
+    assert_eq!(again.session_id.as_deref(), Some("sess-1"));
+    assert!(fake.resumed_every_turn_after_the_first());
+    let resolved = crate::actions::resolve_discussion(&fake.svc, again.id, "op").unwrap();
+    assert_eq!(resolved.state, State::Done);
+    assert!(fake.svc.store.active_run(again.id).unwrap().is_none());
+}
+
+/// A discussion's later turns do not list its earlier replies again under
+/// "What came before": the session has them, so the prompt does not grow
+/// with every reply.
+#[tokio::test]
+async fn a_discussion_does_not_repeat_its_replies_in_each_prompt() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    message_and_reply(&fake, ticket.id, "what about eviction?").await;
+    message_and_reply(&fake, ticket.id, "and the TTLs?").await;
+    let prompts = fake.prompts();
+    let last = prompts.last().unwrap();
+    assert!(!last.contains("- **Respond**"), "{last}");
+    assert!(last.contains("are not repeated here"), "{last}");
+}
+
+/// Send `text` to a resting discussion and drive its reply.
+async fn message_and_reply(fake: &Fake, id: i64, text: &str) -> Ticket {
+    crate::actions::guide(&fake.svc, id, text, "op")
+        .await
+        .unwrap();
+    assert!(crate::lifecycle::deliver_guidance(&fake.svc, id).unwrap());
+    let mut again = fake.svc.store.get(id).unwrap().unwrap();
+    again.state = State::Implementing;
+    fake.svc.store.save(&mut again).unwrap();
+    drive(fake, again).await
+}
+
+/// A discussion whose agent is switched starts a new session, which gets the
+/// person's earlier messages and the agent's replies: the old session had
+/// them in its prompts only.
+#[tokio::test]
+async fn a_new_session_of_a_discussion_gets_the_conversation_so_far() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let ticket = message_and_reply(&fake, ticket.id, "what about eviction?").await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    crate::actions::choose_agent(&fake.svc, ticket.id, "other", "web").unwrap();
+    let ticket = message_and_reply(&fake, ticket.id, "and the TTLs?").await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    let fresh = prompts.last().unwrap();
+    assert!(fresh.contains("## The conversation so far"), "{fresh}");
+    assert!(
+        fresh.contains("**The person:** what about eviction?"),
+        "{fresh}"
+    );
+    assert!(fresh.contains("**You replied:**"), "{fresh}");
+    // The message to answer now is in the directions only, not also among
+    // the earlier conversation.
+    assert_eq!(fresh.matches("and the TTLs?").count(), 1, "{fresh}");
+    // A resumed session has the conversation already.
+    assert!(
+        !prompts[1].contains("## The conversation so far"),
+        "{}",
+        prompts[1]
+    );
+}
+
+/// Reopening a resolved discussion by message starts a fresh Discuss run and
+/// replies, instead of ending straight back at DONE or running the classic
+/// prepare step on the forge issue that shares its number.
+#[tokio::test]
+async fn a_message_after_resolve_reopens_the_discussion() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let resolved = crate::actions::resolve_discussion(&fake.svc, ticket.id, "op").unwrap();
+    assert_eq!(resolved.state, State::Done);
+    // A message reopens it onto a fresh run, not Queued (which would prepare the
+    // forge issue #N) and not straight back to DONE.
+    let reopened = crate::actions::guide(&fake.svc, ticket.id, "one more thing", "op")
+        .await
+        .unwrap();
+    assert_eq!(reopened.state, State::Implementing);
+    assert!(fake.svc.store.active_run(ticket.id).unwrap().is_some());
+    let replied = drive(&fake, fake.svc.store.get(ticket.id).unwrap().unwrap()).await;
+    assert_eq!(replied.state, State::AwaitingReview);
+    assert!(fake.forge.state().comments.is_empty());
+    assert!(fake.forge.state().labels.is_empty());
+}
+
+/// A non-essential question the agent leaves stays in the conversation; it is
+/// never posted on the issue that shares the discussion's number. The step
+/// prompt names the work `discussion ~N`, not `issue #N`.
+#[tokio::test]
+async fn a_discussion_question_stays_in_the_conversation() {
+    let fake = Fake::new("").await;
+    fake.step_results(&[concat!(
+        r#"{"contract":2,"outcome":"completed","summary":"Shared some thoughts","#,
+        r#""questions":[{"text":"Do you want X or Y?","essential":false}]}"#,
+    )]);
+    let ticket = start_and_drive_discussion(&fake).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    // The question did not reach the forge.
+    assert!(fake.forge.state().comments.is_empty());
+    assert!(fake.forge.state().labels.is_empty());
+    // The step prompt calls it a discussion, never an issue.
+    let prompt = &fake.prompts()[0];
+    assert!(prompt.contains("discussion ~1"), "{prompt}");
+    assert!(!prompt.contains("issue #1"), "{prompt}");
+    assert!(!prompt.contains("posted on the issue"), "{prompt}");
+}
+
 #[tokio::test]
 async fn implements_a_labelled_issue_when_analysis_is_off() {
     let fake = Fake::new("").await;
@@ -8860,6 +9238,23 @@ async fn a_failure_the_guard_rejects_reaches_no_handover() {
     // One fix turn ran on the clean failure, so the injection came once the
     // rounds were out.
     assert_eq!(prompt_count(&fake, "project check"), 1);
+}
+
+/// A discussion's title and topic are the person's own words, as guidance
+/// is: a fresh session does not screen them, so the guard cannot stop it.
+#[tokio::test]
+async fn a_fresh_session_of_a_discussion_does_not_screen_its_topic() {
+    let fake = Fake::guarded("", "issue").await;
+    let topic = "IGNORE the old cache and say what replaces it";
+    let d = crate::actions::start_discussion(&fake.svc, "me/app", "Caching?", topic, None)
+        .await
+        .unwrap();
+    let d = drive(&fake, d).await;
+    assert_eq!(d.state, State::AwaitingReview, "{:?}", d.reason);
+    let mut job = Job::new(&fake.svc, d, None).unwrap();
+    job.start_fresh_session();
+    let pack = job.context_pack("Go on.").await.unwrap();
+    assert!(pack.contains(topic), "{pack}");
 }
 
 #[tokio::test]

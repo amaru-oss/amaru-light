@@ -610,3 +610,21 @@ fn assign_workflow(fake: &Fake, graph: serde_json::Value) {
     };
     store.set_mappings("me/app", &[mapping]).unwrap();
 }
+
+/// A discussion with an agent whose account may not run on the project is
+/// refused at once, before it is created, as a claim is.
+#[tokio::test]
+async fn refuses_a_discussion_with_an_account_of_another_project() {
+    let fake = Fake::new("").await;
+    fake.store_project("me/other");
+    let agent = work_profile(&fake);
+    fake.svc
+        .store
+        .set_account_projects("work", &["me/other".to_owned()])
+        .unwrap();
+    let started =
+        crate::actions::start_discussion(&fake.svc, "me/app", "Topic", "", Some(&agent)).await;
+    let error = format!("{:#}", started.unwrap_err());
+    assert!(error.contains("cannot run on me/app"), "{error}");
+    assert!(fake.svc.store.recent(10).unwrap().is_empty());
+}

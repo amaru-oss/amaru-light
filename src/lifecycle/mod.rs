@@ -63,8 +63,8 @@ pub(crate) use build::{describe as describe_build, poll as poll_build};
 #[cfg(test)]
 pub use graph::disagreement;
 pub use graph::{
-    ReviewEnd, Taken, answer, end_retry, end_review, give_runs, go_on, resume_run, run_graph,
-    start as start_run, stopped_in, take_stopped, waits_on_page,
+    ReviewEnd, Taken, answer, deliver_guidance, end_retry, end_review, give_runs, go_on,
+    resume_run, run_graph, start as start_run, stopped_in, take_stopped, waits_on_page,
 };
 pub use item::comment_on;
 use item::{add_label_on, remove_label_on};
@@ -674,6 +674,13 @@ impl<'a> Job<'a> {
         Target { upstream, fork }
     }
 
+    /// Whether the ticket ever pushes a branch: a review of another person's
+    /// pull request and a discussion never do, so they need no fork and make
+    /// no GitHub call for one.
+    fn pushes(&self) -> bool {
+        self.ticket.goal() != Goal::Review && !self.ticket.is_discussion()
+    }
+
     /// Make sure the project's fork exists, creating it when it is missing.
     /// The daemon decides this, never the agent: a fork it cannot use stops
     /// the ticket with the reason.
@@ -694,7 +701,7 @@ impl<'a> Job<'a> {
     /// pull requests go to. Runs before every agent turn and every push, so
     /// whatever the agent did to the remotes, the work goes to the same place.
     async fn ensure_remotes(&self) -> Result<()> {
-        if self.ticket.goal() == Goal::Review {
+        if !self.pushes() {
             // It pushes nothing, so it needs no fork; `sync` set the remotes.
             return Ok(());
         }
@@ -944,6 +951,11 @@ impl<'a> Job<'a> {
             .context("ticket vanished")?;
         if stored.state == State::Cancelled {
             return Box::pin(self.end_cancelled()).await;
+        }
+        if stored.is_resolved() {
+            // A person resolved the discussion during the turn: their save,
+            // which ended the run, stands, and nothing starts it again.
+            return Box::pin(self.give_way("the discussion was resolved")).await;
         }
         match ended_pull(self.svc, &self.ticket).await {
             Ok(Some(pr)) => return Box::pin(self.end_with(&pr)).await,

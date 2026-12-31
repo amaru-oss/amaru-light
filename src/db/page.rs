@@ -26,6 +26,8 @@ pub struct TicketQuery {
     pub origin: Option<String>,
     /// `implement`, `analyze`, `review` or `backport`.
     pub goal: Option<String>,
+    /// The ticket kind column, e.g. `discussion` for the Discussions page.
+    pub kind: Option<String>,
     /// Text found in the reference, title, branch or reason; a number
     /// matches the ticket id or the issue number.
     pub q: Option<String>,
@@ -83,7 +85,8 @@ fn search(text: &str, args: &mut Vec<Sql>) -> String {
         .replace('_', "\\_");
     let like = bind(args, Sql::Text(format!("%{escaped}%")));
     let mut alternatives: Vec<String> = [
-        "repo || '#' || number",
+        // As `Ticket::reference` names it: `me/app ~ 1` for a discussion.
+        "repo || CASE kind WHEN 'discussion' THEN ' ~ ' ELSE '#' END || number",
         "json_extract(data, '$.key')",
         "json_extract(data, '$.title')",
         "json_extract(data, '$.branch')",
@@ -92,9 +95,19 @@ fn search(text: &str, args: &mut Vec<Sql>) -> String {
     .iter()
     .map(|column| format!("lower(coalesce({column}, '')) LIKE {like} ESCAPE '\\'"))
     .collect();
-    if let Ok(number) = text.trim_start_matches('#').parse::<i64>() {
+    let trimmed = text.trim();
+    // `~1` names discussion 1 only; `#1` or `1` any ticket with that id or number.
+    let (discussion, bare) = match trimmed.strip_prefix('~') {
+        Some(rest) => (true, rest.trim_start()),
+        None => (false, trimmed.trim_start_matches('#')),
+    };
+    if let Ok(number) = bare.parse::<i64>() {
         let n = bind(args, Sql::Integer(number));
-        alternatives.push(format!("id = {n} OR number = {n}"));
+        alternatives.push(if discussion {
+            format!("kind = 'discussion' AND number = {n}")
+        } else {
+            format!("id = {n} OR number = {n}")
+        });
     }
     format!("({})", alternatives.join(" OR "))
 }
@@ -114,8 +127,11 @@ fn facets(query: &TicketQuery, clauses: &mut Vec<String>, args: &mut Vec<Sql>) {
         // The goal is the tag of the ticket's payload; a ticket without one
         // implements its issue, as `TicketData::default` does.
         let p = bind(args, Sql::Text(goal.clone()));
+        // A discussion keeps the default payload but has no goal: it is found
+        // by its kind. Older rows can have no kind.
         clauses.push(format!(
-            "coalesce(json_extract(data, '$.data.goal'), 'implement') = {p}"
+            "coalesce(json_extract(data, '$.data.goal'), 'implement') = {p}
+             AND coalesce(kind, '') <> 'discussion'"
         ));
     }
     if let Some(decision) = query.decision {
@@ -129,6 +145,11 @@ fn facets(query: &TicketQuery, clauses: &mut Vec<String>, args: &mut Vec<Sql>) {
                  IN ('implement', 'backport')
              AND state NOT IN ({terminal})"
         ));
+    }
+    if let Some(kind) = &query.kind {
+        // The kind is its own column; a discussion has kind = 'discussion'.
+        let p = bind(args, Sql::Text(kind.clone()));
+        clauses.push(format!("kind = {p}"));
     }
 }
 

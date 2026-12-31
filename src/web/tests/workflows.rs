@@ -82,6 +82,7 @@ async fn checks_graphs_and_keeps_the_built_in_workflow() {
             "builtin_analysis",
             "builtin_backport",
             "default",
+            "builtin_discuss",
             "builtin_fix_build",
             "builtin_report_and_fix_build",
             "builtin_report_build",
@@ -173,6 +174,9 @@ async fn assert_waiting(app: &Router, n: u64) {
     assert_eq!(list["total"], n, "{list}");
     let (_, counts) = call(app, get("/api/tickets/counts?repo=me/app")).await;
     assert_eq!(counts["waiting"], n);
+    // The Discussions page counts only the discussions that wait.
+    let (_, counts) = call(app, get("/api/tickets/counts?kind=discussion")).await;
+    assert_eq!(counts["waiting"], 0);
     let (_, runs) = call(app, get("/api/runs?workflow=gate&waiting=true")).await;
     assert_eq!(runs["total"], n, "{runs}");
     if n > 0 {

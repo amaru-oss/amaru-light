@@ -451,9 +451,66 @@ impl Job<'_> {
         let mut vars = self.issue_vars();
         vars.extend([("log".to_owned(), log), ("stat".to_owned(), stat)]);
         Ok(format!(
-            "{}{prompt}",
-            self.svc.prompts.text("context", &as_refs(&vars))
+            "{}{}{prompt}",
+            self.svc.prompts.text("context", &as_refs(&vars)),
+            self.conversation_so_far()?
         ))
+    }
+
+    /// For a discussion that starts a new session (its agent was switched, or
+    /// the CLI lost the session): the person's messages the old session had,
+    /// and the agent's replies to them in every run, oldest first. The new
+    /// session would know neither: the messages went into the old session's
+    /// prompts only, and a reopened discussion's run has no earlier steps.
+    /// The messages are the person's own words, which the guard does not
+    /// screen; the replies are summaries the agent wrote. Empty otherwise.
+    fn conversation_so_far(&self) -> Result<String> {
+        if !self.ticket.is_discussion() {
+            return Ok(String::new());
+        }
+        let store = &self.svc.store;
+        let mut said: Vec<(String, String)> = store
+            .delivered_guidance(self.ticket.id)?
+            .into_iter()
+            // Without the messages this turn's prompt gives as directions:
+            // they are marked as delivered already.
+            .filter(|g| !self.delivered.contains(&g.id))
+            .map(|g| (g.at, format!("**The person:** {}", g.text.trim())))
+            .collect();
+        said.extend(self.replies_so_far()?);
+        if said.is_empty() {
+            return Ok(String::new());
+        }
+        said.sort_by(|a, b| a.0.cmp(&b.0));
+        let lines: Vec<String> = said.into_iter().map(|(_, line)| line).collect();
+        Ok(format!(
+            "\n## The conversation so far\n\nThis session is new. What the person wrote and \
+             what you replied before it, oldest first; the topic is above:\n\n{}\n\n",
+            lines.join("\n\n")
+        ))
+    }
+
+    /// The agent's replies in every run of the ticket, by when each ended.
+    fn replies_so_far(&self) -> Result<Vec<(String, String)>> {
+        let store = &self.svc.store;
+        let query = crate::db::RunQuery {
+            ticket: Some(self.ticket.id),
+            limit: 100,
+            ..crate::db::RunQuery::default()
+        };
+        let mut replies = Vec::new();
+        for run in store.runs(&query)?.0 {
+            for step in store.steps(run.id)? {
+                let (Some(at), Some(outcome)) = (step.finished_at, step.outcome) else {
+                    continue;
+                };
+                let summary = outcome.summary.trim();
+                if step.agent.is_some() && !summary.is_empty() {
+                    replies.push((at, format!("**You replied:** {summary}")));
+                }
+            }
+        }
+        Ok(replies)
     }
 
     /// Screen the title and body the context pack shows, as `prepare_input`
@@ -462,6 +519,11 @@ impl Job<'_> {
     /// a backport's, is review text; an issue's is issue text. Text it passed
     /// already is remembered and costs no second guard run.
     async fn screen_subject(&mut self) -> Result<()> {
+        if self.ticket.is_discussion() {
+            // A person wrote its title and topic directly on the page, as
+            // guidance: `prepare_input` leaves them unscreened too.
+            return Ok(());
+        }
         let input = if self.ticket.on_pull() {
             GuardInput::Review
         } else {

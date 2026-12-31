@@ -837,6 +837,9 @@ fn refuse_reviewed_and_worked_on(svc: &Services, ticket: &Ticket) -> Result<()> 
 
 /// Reopen a terminal ticket so the agent can act on new guidance.
 fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> {
+    if ticket.is_discussion() {
+        return reopen_discussion(svc, ticket, by);
+    }
     refuse_finished(ticket)?;
     if svc
         .store
@@ -846,15 +849,7 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
         bail!("another ticket is already open for this issue");
     }
     refuse_reviewed_and_worked_on(svc, ticket)?;
-    let next = if ticket.goal() == Goal::Review {
-        State::Queued
-    } else if ticket.has_pr() {
-        State::AddressingReview
-    } else if ticket.worktree.is_some() {
-        State::Implementing
-    } else {
-        State::Queued
-    };
+    let next = reopened_state(ticket);
     ticket.reason = None;
     ticket.forget_rejected();
     ticket.state = next;
@@ -868,6 +863,44 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
     let reopened = serde_json::json!({ "to": next, "by": by });
     svc.store
         .save_with_event(ticket, None, "REOPENED", &reopened)
+}
+
+/// Where a terminal ticket that is not a discussion goes on.
+fn reopened_state(ticket: &Ticket) -> State {
+    if ticket.goal() == Goal::Review {
+        State::Queued
+    } else if ticket.has_pr() {
+        State::AddressingReview
+    } else if ticket.worktree.is_some() {
+        State::Implementing
+    } else {
+        State::Queued
+    }
+}
+
+/// Reopen a resolved discussion by starting a fresh Discuss run and moving it
+/// to `Implementing`. The message that reopened it is added as guidance right
+/// after (see [`guide`]) and folded into the new run's first `respond` turn.
+///
+/// A discussion must never return through `Queued`: the classic prepare step
+/// would fetch, label and comment on the forge issue that shares its number.
+/// Starting a fresh run instead makes the reopen behave exactly like the first
+/// start, which the web page promises ("reopen it by sending a message").
+fn reopen_discussion(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> {
+    let (discuss, version) = discuss_workflow(svc)?;
+    ticket.reason = None;
+    ticket.state = State::Implementing;
+    let reopened = serde_json::json!({ "to": State::Implementing, "by": by });
+    // The fresh run and the reopened ticket are saved together: a poll never
+    // sees it active without its run.
+    let note = crate::db::Note::of("REOPENED", &reopened);
+    svc.store.save_with(ticket, Some(&note), |t| {
+        crate::lifecycle::start_run(svc, t.id, discuss, version).map(drop)
+    })?;
+    // It may have been cancelled, or resolved, while it rested after an
+    // error: the scheduler forgets that rest, as `revive` asks for others.
+    crate::scheduler::lock(&svc.retries).insert(ticket.id);
+    Ok(())
 }
 
 /// Give the ticket's agent directions in its own session. A blocked ticket
@@ -1003,6 +1036,134 @@ fn clear_review_guard(svc: &Services, ticket: &mut Ticket) -> Result<()> {
         svc.store.save(ticket)?;
     }
     Ok(())
+}
+
+/// Longest discussion title the daemon accepts, in bytes.
+pub const MAX_DISCUSSION_TITLE: usize = 500;
+
+/// Start a discussion: a conversation with the agent about a topic, with no
+/// forge issue and no pull request. The ticket runs the built-in Discuss
+/// workflow (respond, await the next message, respond again), so it is created
+/// in `Implementing` with its run started; the scheduler drives the first
+/// agent turn at its next poll.
+pub async fn start_discussion(
+    svc: &Services,
+    repo: &str,
+    title: &str,
+    topic: &str,
+    agent: Option<&str>,
+) -> Result<Ticket> {
+    let (title, topic) = check_discussion(title.trim(), topic.trim())?;
+    let project = svc
+        .settings
+        .project(repo.trim())
+        .with_context(|| format!("{repo} is not a configured project"))?;
+    let agent = agent.map(|a| known_agent(svc, a)).transpose()?;
+    if let Some(agent) = agent {
+        svc.check_agent_account(project, agent)?;
+    }
+    let mut ticket = new_discussion(project, title, topic);
+    // The opening message the timeline shows: the title is the user's question,
+    // the topic any detail they added. The topic is also the ticket body, which
+    // the agent's first turn reads.
+    let created = serde_json::json!({ "title": title, "topic": topic });
+    let branch = |number| format!("{}discuss-{number}", project.branch_prefix);
+    save_discussion(svc, &mut ticket, &created, branch, agent)?;
+    svc.wake.notify_one();
+    Ok(ticket)
+}
+
+/// Save a new discussion, the agent the person chose and its Discuss run
+/// together: no poll starts it without them, and a failure leaves nothing.
+fn save_discussion(
+    svc: &Services,
+    ticket: &mut Ticket,
+    created: &serde_json::Value,
+    branch: impl FnOnce(u64) -> String,
+    agent: Option<&str>,
+) -> Result<()> {
+    let (discuss, version) = discuss_workflow(svc)?;
+    svc.store.together(|| {
+        svc.store.create_discussion(ticket, created, branch)?;
+        let id = ticket.id;
+        if let Some(agent) = agent {
+            svc.store
+                .choose_agent(&AgentScope::Ticket(id), Some(agent))?;
+            svc.store
+                .event(id, "AGENT_CHOSEN", &serde_json::json!({ "agent": agent }))?;
+        }
+        crate::lifecycle::start_run(svc, id, discuss, version).map(drop)
+    })
+}
+
+/// The Discuss workflow and its published version, which every discussion
+/// runs on.
+fn discuss_workflow(svc: &Services) -> Result<(&'static str, i64)> {
+    let discuss = crate::workflow::builtin::DISCUSS_ID;
+    let version = svc
+        .store
+        .workflow(discuss)?
+        .and_then(|w| w.published)
+        .context("the Discuss workflow has no published version")?;
+    Ok((discuss, version))
+}
+
+/// Check a discussion's title and topic, returning them as given (already
+/// trimmed by the caller).
+fn check_discussion<'a>(title: &'a str, topic: &'a str) -> Result<(&'a str, &'a str)> {
+    if title.is_empty() {
+        bail!("a discussion needs a title");
+    }
+    if title.len() > MAX_DISCUSSION_TITLE {
+        bail!("the title is limited to {MAX_DISCUSSION_TITLE} bytes");
+    }
+    if topic.len() > MAX_GUIDANCE {
+        bail!("the topic is limited to {MAX_GUIDANCE} bytes");
+    }
+    Ok((title, topic))
+}
+
+/// A fresh discussion ticket: `Implementing` straight away (its Discuss run
+/// drives it), with the opening topic as the body and a local checkout branch
+/// for the agent to read the code; nothing is ever pushed. Its id, number and
+/// branch come from `Store::create_discussion`.
+fn new_discussion(project: &ProjectSettings, title: &str, topic: &str) -> Ticket {
+    // `Ticket` has private fields, so it is filled in after its default.
+    let mut ticket = Ticket::default();
+    ticket.repo.clone_from(&project.repo);
+    ticket.kind = Kind::Discussion;
+    title.clone_into(&mut ticket.title);
+    topic.clone_into(&mut ticket.body);
+    ticket.origin = Origin::Manual;
+    // A discussion keeps the default goal and data; its kind is the marker.
+    ticket.state = State::Implementing;
+    ticket.base = Some(project.base_branch.clone());
+    ticket
+}
+
+/// Resolve a discussion: mark it done once the user is finished with it.
+/// Only discussions resolve this way; an implementation ticket reaches `Done`
+/// by merging its pull request.
+pub fn resolve_discussion(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
+    let mut ticket = svc.store.get(id)?.context("no such ticket")?;
+    if !ticket.is_discussion() {
+        bail!("ticket {id} is not a discussion");
+    }
+    if ticket.state.is_terminal() {
+        bail!("ticket {id} is already {}", ticket.state);
+    }
+    let from = ticket.state;
+    ticket.state = State::Done;
+    ticket.reason = None;
+    let resolved = serde_json::json!({ "from": from, "to": State::Done, "by": by });
+    // The Discuss run ends with the ticket, succeeded, in the same save: a
+    // discussion has no review step, so ending it as a merge only ends the run.
+    let note = crate::db::Note::of("RESOLVED", &resolved);
+    svc.store.save_with(&mut ticket, Some(&note), |t| {
+        crate::lifecycle::end_review(svc, t, crate::lifecycle::ReviewEnd::Merged)
+    })?;
+    svc.wake.notify_one();
+    Ok(ticket)
 }
 
 /// Skip the ticket's checks once: the next time they would run, the ticket
@@ -1170,28 +1331,39 @@ pub fn choose_default_agent(svc: &Services, repo: &str, agent: Option<&str>) -> 
     svc.default_agent(project)
 }
 
+/// Take a cancelled ticket up again. A cancelled discussion reopens on a fresh
+/// Discuss run, never through `Queued` and the classic prepare step (which would
+/// act on the forge issue that shares its number), as reopening by message does.
+async fn revive(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    if ticket.is_discussion() {
+        return reopen_discussion(svc, ticket, "operator");
+    }
+    ticket.state = take_up(svc, ticket).await?;
+    ticket.blocked_from = None;
+    ticket.reason = None;
+    // What stopped it before does not say what its next stop is about.
+    ticket.forget_rejected();
+    // What the cancelled round did not get to is offered again.
+    ticket.addressing_feedback.clear();
+    // A person asks for another try: the checks run afresh.
+    ticket.checks = None;
+    let retried = serde_json::json!({ "from": "CANCELLED", "to": ticket.state });
+    let note = crate::db::Note::of("RETRIED", &retried);
+    svc.store.save_with(ticket, Some(&note), |t| {
+        refuse_reviewed_and_worked_on(svc, t)
+    })?;
+    // It may have been cancelled while it rested after an error.
+    crate::scheduler::lock(&svc.retries).insert(ticket.id);
+    Ok(())
+}
+
 /// Clear error backoff on an active ticket, or revive a cancelled one so
 /// the scheduler picks it up again.
 pub async fn retry(svc: &Services, id: i64) -> Result<Ticket> {
     let mut ticket = svc.store.get(id)?.context("no such ticket")?;
     match ticket.state {
         State::Cancelled => {
-            ticket.state = take_up(svc, &mut ticket).await?;
-            ticket.blocked_from = None;
-            ticket.reason = None;
-            // What stopped it before does not say what its next stop is about.
-            ticket.forget_rejected();
-            // What the cancelled round did not get to is offered again.
-            ticket.addressing_feedback.clear();
-            // A person asks for another try: the checks run afresh.
-            ticket.checks = None;
-            let retried = serde_json::json!({ "from": "CANCELLED", "to": ticket.state });
-            let note = crate::db::Note::of("RETRIED", &retried);
-            svc.store.save_with(&mut ticket, Some(&note), |t| {
-                refuse_reviewed_and_worked_on(svc, t)
-            })?;
-            // It may have been cancelled while it rested after an error.
-            crate::scheduler::lock(&svc.retries).insert(id);
+            revive(svc, &mut ticket).await?;
             svc.wake.notify_one();
             Ok(ticket)
         }
@@ -1401,6 +1573,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn starts_and_numbers_discussions() {
+        let fake = Fake::new("").await;
+        let first = start_discussion(&fake.svc, "me/app", "Caching?", "mind the TTLs", None)
+            .await
+            .unwrap();
+        assert_eq!((first.kind.clone(), first.number), (Kind::Discussion, 1));
+        assert_eq!(first.state, State::Implementing);
+        assert_eq!(first.reference(), "me/app ~ 1");
+        // The opening topic is the ticket body the agent's first turn reads.
+        assert_eq!(first.body, "mind the TTLs");
+        assert!(first.branch.as_deref().unwrap().contains("discuss-1"));
+        // Its Discuss workflow run is started and active.
+        let run = fake.svc.store.active_run(first.id).unwrap().unwrap();
+        assert_eq!(run.workflow_id, crate::workflow::builtin::DISCUSS_ID);
+        // It is stored as a discussion, numbered in its own namespace.
+        let stored = fake.svc.store.get(first.id).unwrap().unwrap();
+        assert!(stored.is_discussion());
+        assert_eq!(stored.number, 1);
+        let second = start_discussion(&fake.svc, "me/app", "Another topic", "", None)
+            .await
+            .unwrap();
+        assert_eq!(second.number, 2);
+        // A discussion needs a title.
+        let untitled = start_discussion(&fake.svc, "me/app", "   ", "", None).await;
+        assert!(untitled.is_err());
+    }
+
+    #[tokio::test]
+    async fn resolves_only_an_open_discussion() {
+        let fake = Fake::new("").await;
+        let first = start_discussion(&fake.svc, "me/app", "Caching?", "", None)
+            .await
+            .unwrap();
+        // Resolving marks a discussion done, once.
+        let resolved = resolve_discussion(&fake.svc, first.id, "op").unwrap();
+        assert_eq!(resolved.state, State::Done);
+        assert!(fake.svc.store.active_run(first.id).unwrap().is_none());
+        assert!(resolve_discussion(&fake.svc, first.id, "op").is_err());
+        // An implementation ticket cannot be resolved this way.
+        let issue = fake.claim(5).await;
+        assert!(resolve_discussion(&fake.svc, issue.id, "op").is_err());
+    }
+
+    #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn claims_resumes_and_cancels() {
         let fake = Fake::new("").await;
@@ -1565,6 +1781,22 @@ mod tests {
         fake.svc.store.save(&mut cancelled).unwrap();
         let retried = retry(&fake.svc, ticket.id).await.unwrap();
         assert_eq!(retried.state, State::Queued);
+    }
+
+    /// Retry on a cancelled discussion, or a message after Resolve, ends any
+    /// rest it was cancelled in: the scheduler starts it at once.
+    #[tokio::test]
+    async fn retrying_a_cancelled_discussion_ends_its_rest() {
+        let fake = Fake::new("").await;
+        let d = start_discussion(&fake.svc, "me/app", "Caching?", "", None)
+            .await
+            .unwrap();
+        cancel(&fake.svc, d.id).await.unwrap();
+        let retried = retry(&fake.svc, d.id).await.unwrap();
+        assert_eq!(retried.state, State::Implementing);
+        assert!(fake.svc.store.active_run(d.id).unwrap().is_some());
+        let pending: Vec<i64> = fake.svc.retries.lock().unwrap().iter().copied().collect();
+        assert!(pending.contains(&d.id));
     }
 
     #[tokio::test]

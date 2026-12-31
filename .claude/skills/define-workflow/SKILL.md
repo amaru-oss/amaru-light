@@ -40,7 +40,9 @@ person only at real boundaries, and always reaches an end step.
    `await_review`, `address_review`, `analyze` (posts its analysis itself),
    `post_analysis` (posts what an agent step wrote). For a failed build of
    the base branch: `retry_build` (outputs `passed`) and `report_build` (opens
-   an issue, with the step's `labels`).
+   an issue, with the step's `labels`). `await_guidance` waits for a person's
+   next message and is only for discussions (the built-in Discuss workflow):
+   a workflow with it cannot be assigned to issues or pull requests.
 4. **Human steps.** `approval` (reject takes `failed`) or `input` (a form
    of `fields`). Add them only where a person must decide.
 5. **Branches.** A `condition` with edges whose `when` predicates or `cel`

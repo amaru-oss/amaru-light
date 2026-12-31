@@ -22,6 +22,15 @@ import { KIND_ICON } from './step-node'
 
 const SYSTEM_ACTIONS = Object.keys(SYSTEM_LABEL) as SystemAction[]
 
+/**
+ * The actions a step may take. Waiting for a message is offered only on the
+ * step that has it already: only discussions run such a workflow, on the
+ * built-in Discuss workflow, and a project cannot assign one.
+ */
+function systemActions(current: SystemAction): SystemAction[] {
+  return SYSTEM_ACTIONS.filter((a) => a !== 'await_guidance' || a === current)
+}
+
 interface Props<N extends WorkflowNode = WorkflowNode> {
   node: N
   onChange: (node: N) => void
@@ -256,7 +265,10 @@ function KindFields(props: Props & { agents: AgentOption[]; edges: WorkflowEdge[
           <ChoiceField
             label="Action"
             value={node.action}
-            options={SYSTEM_ACTIONS.map((value) => ({ value, label: SYSTEM_LABEL[value] }))}
+            options={systemActions(node.action).map((value) => ({
+              value,
+              label: SYSTEM_LABEL[value],
+            }))}
             onChange={(action) => onChange(withAction(node, action))}
             disabled={readOnly}
           />

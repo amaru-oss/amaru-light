@@ -20,8 +20,10 @@ use crate::{
         Effort, EffortSource, Goal, Kind, Origin, Owed, PrTarget, ReviewEffort, State, Subject,
         slug,
     },
+    worktree::Refresh,
 };
 use anyhow::{Context, Result};
+use std::path::Path;
 
 impl Job<'_> {
     /// Read the issue, pick the branch and its base, and announce the work.
@@ -472,13 +474,13 @@ impl Job<'_> {
             return Ok(State::Analyzing);
         }
         let target = self.target();
-        self.ensure_fork().await?;
-        self.log(&format!("syncing {}", target.upstream));
-        let mirror = self.svc.workspace.sync(&target).await?;
-        self.require_target_branch(&mirror).await?;
+        self.sync_clone(&target).await?;
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
         self.fetch_foreign_base().await?;
         self.ensure_stacked_base(&target).await?;
+        if self.ticket.is_discussion() {
+            self.restart_discussion_branch(&target, &branch).await?;
+        }
         let path = if self.ticket.origin == Origin::Adopted {
             self.adopt_worktree(&target, &branch).await?
         } else {
@@ -497,6 +499,60 @@ impl Job<'_> {
             // the Default workflow, #29) sets the state it really starts in.
             State::Implementing
         })
+    }
+
+    /// Bring the project's clone up to date with the upstream, after making
+    /// sure of the fork when the ticket pushes to one.
+    async fn sync_clone(&self, target: &Target) -> Result<()> {
+        if self.pushes() {
+            self.ensure_fork().await?;
+        }
+        self.log(&format!("syncing {}", target.upstream));
+        let mirror = self.svc.workspace.sync(target).await?;
+        self.require_target_branch(&mirror).await
+    }
+
+    /// A discussion publishes nothing from its branch: made again, as after
+    /// Resolve and a new message, it reads the base as it is now.
+    async fn restart_discussion_branch(&self, target: &Target, branch: &str) -> Result<()> {
+        let base = self.base_ref()?;
+        let workspace = &self.svc.workspace;
+        if let Some(tip) = workspace.restart_branch(target, branch, &base).await? {
+            self.log(&format!(
+                "{branch} starts again from {base}; its own commits were at {tip}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Before a discussion's turn, bring its worktree to the base as it is
+    /// now: a discussion publishes nothing from its branch, and a message sent
+    /// weeks after the last one is answered from the code of today. Only the
+    /// discussion's own branch moves. A worktree with changes to tracked files,
+    /// or a new file the base has too, stays as it is. One `git fetch`, no
+    /// forge call.
+    pub(super) async fn refresh_discussion(&self, worktree: &Path) -> Result<()> {
+        let target = self.target();
+        self.sync_clone(&target).await?;
+        let base = self.base_ref()?;
+        let branch = self
+            .ticket
+            .branch
+            .as_deref()
+            .context("ticket has no branch")?;
+        match self.svc.workspace.move_to_base(worktree, branch, &base).await? {
+            Refresh::Moved => {}
+            Refresh::Dropped(tip) => self.log(&format!(
+                "reads {base} as it is now; its own commits were at {tip}"
+            )),
+            Refresh::Dirty => self.log(&format!(
+                "keeps the code it has: its worktree has uncommitted changes, or a new file {base} has too, so it does not move to {base}"
+            )),
+            Refresh::Refused(why) => self.log(&format!(
+                "keeps the code it has: git refused to move it to {base}: {why}"
+            )),
+        }
+        Ok(())
     }
 
     /// A stacked branch starts from its parent's, or its integration
