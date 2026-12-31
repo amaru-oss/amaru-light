@@ -2912,6 +2912,87 @@ fn give_ups_in_a_row(fake: &Fake, ticket: &Ticket) -> Vec<u64> {
         .collect()
 }
 
+/// The publish after a give-up fails before its push, as GitHub fails to
+/// answer for the pull request (`ended_pull`), and is tried again: the agent
+/// gave up on one push, and that counts once. Counted twice, the two give-ups
+/// of the rounds after it would stop the ticket on the third one.
+#[tokio::test]
+async fn a_publish_tried_again_counts_its_give_up_once() {
+    let fake = Fake::new("").await;
+    let mut ticket = drive(&fake, fake.claim(1).await).await;
+    agent_gives_up(&fake, true);
+    conflict_again(&fake, "sha-1").await;
+    ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    ticket = Box::pin(publishing(&fake, ticket)).await;
+    ticket = Box::pin(fails_after_the_rebase_turns(&fake, ticket)).await;
+    ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [1, 1]);
+    ticket = Box::pin(conflict_round(&fake, ticket, "sha-2", true)).await;
+    let prompts = fake.prompts().len();
+    let ticket = Box::pin(conflict_round(&fake, ticket, "sha-3", true)).await;
+    assert!(fake.prompts().len() > prompts, "a turn ran");
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [1, 1, 2, 3]);
+}
+
+/// Run the publish of `ticket` until it fails: the first read of the pull
+/// request after the agent's rebase turn started does, which is the one
+/// after the rebase was given up on (`ended_pull`).
+async fn fails_after_the_rebase_turns(fake: &Fake, ticket: Ticket) -> Ticket {
+    let before = fake.prompts().len();
+    let arm = async {
+        while fake.prompts().len() == before {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        fake.forge.state().pr_failures = 1;
+        std::future::pending::<()>().await;
+    };
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    tokio::select! {
+        r = Box::pin(job.drive()) => r.unwrap_err(),
+        () = arm => unreachable!(),
+    };
+    job.into_ticket()
+}
+
+/// Drive `ticket` until it is stored as publishing, and drop the job there.
+async fn publishing(fake: &Fake, ticket: Ticket) -> Ticket {
+    let id = ticket.id;
+    let publishing = async {
+        while fake.svc.store.get(id).unwrap().unwrap().state != State::Publishing {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        t = drive(fake, ticket) => panic!("ended in {:?}", t.state),
+        () = publishing => {}
+    }
+    fake.svc.store.get(id).unwrap().unwrap()
+}
+
+/// After the agent gave up as many times in a row as stop the ticket, a
+/// person rebases the branch onto `main`, and `main` moves on before the next
+/// round. The branch holds the commit given up on: that streak is over, so
+/// the conflict round runs, and the next give-up starts a new one.
+#[tokio::test]
+async fn a_rebase_by_a_person_ends_the_give_ups_though_the_base_moves_again() {
+    let fake = Fake::new("").await;
+    let mut ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    agent_gives_up(&fake, true);
+    for n in 1..=crate::lifecycle::history::MAX_REBASE_GIVE_UPS {
+        let sha = format!("sha-{n}");
+        ticket = Box::pin(conflict_round(&fake, ticket, &sha, true)).await;
+    }
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [1, 2, 3]);
+    rebase_by_hand(&fake, &branch).await;
+    fake.forge.set_head("sha-hand");
+    let prompts = fake.prompts().len();
+    let ticket = Box::pin(conflict_round(&fake, ticket, "sha-last", true)).await;
+    assert!(fake.prompts().len() > prompts, "a turn ran");
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [1, 2, 3, 1]);
+}
+
 /// An older daemon recorded give-ups, but no event when the branch later sat
 /// on its base again: it only cleared the marker. Those give-ups do not count
 /// in a row with one after the upgrade, so the next conflict round still runs.

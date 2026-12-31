@@ -128,6 +128,11 @@ impl Job<'_> {
         if ws.contains(&worktree, &now).await? {
             return Ok(None);
         }
+        // The branch holds the commit given up on, as when a person rebased
+        // it since: that give-up is over, whatever the base did after.
+        if ws.contains(&worktree, &at).await? {
+            return Ok(None);
+        }
         if now == at {
             let why = format!(
                 "the agent gave up after {MAX_REBASE_TURNS} turns, and `{base}` has not moved since"
@@ -154,21 +159,47 @@ impl Job<'_> {
     /// solve, and remember the commit we gave up on so a stacked ticket is not
     /// republished for the same conflict. The fork point stays set for the next
     /// try, but only until the base contains it (`fork_point_for`), which also
-    /// drops this give-up. The event says how many times in a row the agent
-    /// gave up: one more than the last time while the marker of that give-up
-    /// is still there, else one. Every path that ends a streak clears the
-    /// marker: the branch sitting on its base again, a retarget, an unblock
-    /// (also through `amaru publish`).
+    /// drops this give-up. The marker and the event are saved together.
     async fn push_as_it_is(&mut self, worktree: &Path, base: &str) -> Result<()> {
         self.log(&format!(
             "the branch still conflicts with {base}; pushing it as it is"
         ));
-        let in_a_row = match self.ticket.rebase_given_up_at {
-            Some(_) => self.give_ups_in_a_row()? + 1,
-            None => 1,
+        let in_a_row = self.next_give_up(worktree).await?;
+        let at = self.svc.workspace.resolve(worktree, base).await?;
+        self.ticket.rebase_given_up_at = Some(at);
+        let run = self.step.map(|(run, step)| (run, Some(step)));
+        let payload = json!({ "onto": base, "in_a_row": in_a_row });
+        self.svc
+            .store
+            .save_with_event(&mut self.ticket, run, GIVEN_UP, &payload)
+    }
+
+    /// How many times in a row the agent gave up, with the give-up that is
+    /// being recorded. One more than the last time while the marker of that
+    /// give-up is still there, else one. Every path that ends a streak clears
+    /// the marker: the branch sitting on its base again, a retarget, an
+    /// unblock (also through `amaru publish`); and a branch that holds the
+    /// commit given up on, as after a person's rebase, ends it too. A publish
+    /// tried again before its push went through gives up on the same push:
+    /// the count stays where it was.
+    async fn next_give_up(&self, worktree: &Path) -> Result<usize> {
+        let Some(at) = self.ticket.rebase_given_up_at.as_deref() else {
+            return Ok(1);
         };
-        self.record_given_up(worktree, base).await?;
-        self.event(GIVEN_UP, &json!({ "onto": base, "in_a_row": in_a_row }))
+        if self.svc.workspace.contains(worktree, at).await? {
+            return Ok(1);
+        }
+        let store = &self.svc.store;
+        let Some(last) = store.last_event(self.ticket.id, GIVEN_UP)? else {
+            return Ok(1);
+        };
+        let pushed = store.last_event(self.ticket.id, "BRANCH_PUSHED")?;
+        let n = in_a_row(&last.payload);
+        Ok(if pushed.is_some_and(|p| p.id > last.id) {
+            n + 1
+        } else {
+            n
+        })
     }
 
     /// Before a stacked ticket is rebased: it drops its merged parents first,
@@ -633,17 +664,6 @@ impl Job<'_> {
 
     fn clear_fork_point(&mut self) -> Result<()> {
         if self.ticket.fork_point.take().is_some() {
-            self.save()?;
-        }
-        Ok(())
-    }
-
-    /// Remember the base commit a rebase was just given up on, so a stacked
-    /// ticket is not republished for the same conflict until the base moves.
-    async fn record_given_up(&mut self, worktree: &Path, base: &str) -> Result<()> {
-        let at = self.svc.workspace.resolve(worktree, base).await?;
-        if self.ticket.rebase_given_up_at.as_deref() != Some(at.as_str()) {
-            self.ticket.rebase_given_up_at = Some(at);
             self.save()?;
         }
         Ok(())
