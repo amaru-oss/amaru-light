@@ -2800,6 +2800,7 @@ async fn a_branch_that_cannot_be_rebased_stops_on_the_rebase() {
     let mut ticket = drive(&fake, ticket).await;
     let reason = ticket.reason.clone().unwrap();
     assert!(reason.starts_with("the branch could not be rebased onto `upstream/main`"));
+    assert_indicative(&reason);
     assert_eq!(fake.prompts().len(), prompts, "no turn ran");
     assert_eq!(ticket.review_rounds, 0);
     // A person fixed what stopped the agent: unblocking gives it a turn.
@@ -2843,6 +2844,7 @@ async fn a_branch_that_cannot_be_rebased_onto_a_moving_base_stops_too() {
         reason.contains(&format!("gave up {rounds} times in a row")),
         "{reason}"
     );
+    assert_indicative(&reason);
     assert_eq!(fake.prompts().len(), prompts, "no turn ran");
     assert_eq!(ticket.review_rounds, 0);
 }

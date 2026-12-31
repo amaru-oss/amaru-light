@@ -1378,9 +1378,9 @@ impl Job<'_> {
             return Ok(());
         };
         Err(blocked(format!(
-            "the branch could not be rebased onto `{base}`: {why}. Resolve the conflicts \
-             on the branch and unblock the ticket, or unblock it as it is to give the \
-             agent fresh rebase turns"
+            "the branch could not be rebased onto `{base}`: {why}. Once the conflicts are \
+             resolved on the branch, unblocking the ticket lets it go on; unblocking it as \
+             it is gives the agent fresh rebase turns"
         )))
     }
 
