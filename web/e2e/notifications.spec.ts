@@ -128,6 +128,25 @@ test('shows and announces a new alert once, without a refresh', async ({ page })
   await expect(live).toHaveText('Action required: acme/widgets#43 is blocked')
 })
 
+test('announces an alert rewritten under the same id, each time', async ({ page }) => {
+  const state = await daemon(page)
+  await page.goto('/')
+  const live = page.locator('header [aria-live="polite"]')
+  const alert = { ...notifications[0]!, id: 10, title: 'acme/widgets#43 is blocked' }
+  state.list = [alert, ...state.list]
+  await tell(page)
+  await expect(live).toHaveText('Action required: acme/widgets#43 is blocked')
+  // The daemon rewrites the alert: same id, new description, read_at cleared.
+  state.list = [{ ...alert, description: 'waits for review', read_at: null }, ...state.list.slice(1)]
+  await tell(page)
+  await expect(live).toHaveText('Action required: acme/widgets#43 is blocked')
+  // A second rewrite with the same title is said again, not left as it was.
+  state.list = [{ ...alert, description: 'waits for CI', read_at: null }, ...state.list.slice(1)]
+  await tell(page)
+  await expect(live).toHaveText('Action required: acme/widgets#43 is blocked')
+  await expect(live.locator('span')).toHaveCount(1)
+})
+
 test('goes back with an error when marking fails', async ({ page }) => {
   const state = await daemon(page)
   state.refuse = true

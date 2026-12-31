@@ -8,27 +8,26 @@ import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/s
 import { toast } from '@/components/ui/toast'
 import { newestNotificationsQuery, usePendingReads, useReadNotifications } from '@/lib/api/queries'
 import type { NotificationPage } from '@/lib/api/types'
-import { announcement, badgeText, bellLabel, unreadCount } from '@/lib/notifications'
+import { badgeText, bellLabel, hear, unreadCount, type Heard } from '@/lib/notifications'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { NotificationPanel } from './notification-panel'
 
-/** Tells screen reader users of each new alert, once, but not of the count. */
+/** Tells screen reader users of each new alert, and of each rewrite of one,
+ *  once; not of the count. */
 function Announcer({ page }: { page: NotificationPage | undefined }) {
-  const seen = useRef<number | undefined>(undefined)
-  const [said, setSaid] = useState<{ id: number; text: string } | null>(null)
+  const heard = useRef<Heard | null>(null)
+  const keys = useRef(0)
+  const [said, setSaid] = useState<{ key: number; text: string } | null>(null)
   useEffect(() => {
     if (!page) return
-    const before = seen.current
-    const newest = Math.max(before ?? 0, page.notifications[0]?.id ?? 0)
-    seen.current = newest
-    // What was there when the page opened is not news.
-    const text = before === undefined ? null : announcement(page.notifications, before)
-    if (text) setSaid({ id: newest, text })
+    const next = hear(page.notifications, heard.current)
+    heard.current = next.heard
+    // A new key for each announcement, so that the same words are said again.
+    if (next.said) setSaid({ key: ++keys.current, text: next.said })
   }, [page])
   return (
     <span className="sr-only" aria-live="polite">
-      {/* A new element, so that the same words are said again. */}
-      {said ? <span key={said.id}>{said.text}</span> : null}
+      {said ? <span key={said.key}>{said.text}</span> : null}
     </span>
   )
 }
