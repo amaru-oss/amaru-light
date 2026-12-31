@@ -94,6 +94,9 @@ async fn blocks_after_the_agent_insists_twice() {
     assert_eq!(ticket.state, State::Blocked);
     assert_eq!(fake.prompts().len(), 3);
     let reason = ticket.reason.unwrap();
+    // The event keeps it: the ticket's own goes when it is unblocked.
+    let states = fake.svc.store.events_of_kind(ticket.id, "STATE").unwrap();
+    assert_eq!(states.last().unwrap().payload["reason"], *reason);
     assert!(
         reason.starts_with("Cannot push (access): No push access"),
         "{reason}"

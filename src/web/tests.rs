@@ -1655,6 +1655,7 @@ mod costs;
 
 mod cron;
 mod follow_ups;
+mod insights;
 
 mod workflows;
 

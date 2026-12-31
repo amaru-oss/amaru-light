@@ -14,6 +14,7 @@ mod costs;
 mod cron;
 mod disk;
 mod follow_ups;
+mod insights;
 mod marketplaces;
 mod mcp;
 mod notifications;
@@ -104,7 +105,13 @@ pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
         installs: logins(Of::Installs),
         svc,
     };
-    let api = api::routes()
+    let api = areas().layer(middleware::from_fn_with_state(web.clone(), guard));
+    assets::routes().merge(api).with_state(web)
+}
+
+/// The routes of the API, all behind [`guard`].
+fn areas() -> Router<Web> {
+    api::routes()
         .merge(runtimes::routes())
         .merge(accounts::routes())
         .merge(roles::routes())
@@ -122,9 +129,8 @@ pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
         .merge(config::routes())
         .merge(setup::routes())
         .merge(costs::routes())
+        .merge(insights::routes())
         .merge(changes::routes())
-        .layer(middleware::from_fn_with_state(web.clone(), guard));
-    assets::routes().merge(api).with_state(web)
 }
 
 /// Listen on `web.listen` and serve the page in the background until `stop`

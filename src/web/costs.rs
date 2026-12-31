@@ -29,7 +29,7 @@ struct CostQuery {
     project: Option<String>,
 }
 
-fn project(project: Option<&str>) -> Result<Option<&str>, ApiError> {
+pub(super) fn project(project: Option<&str>) -> Result<Option<&str>, ApiError> {
     let Some(repo) = project else {
         return Ok(None);
     };

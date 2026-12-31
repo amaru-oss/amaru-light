@@ -47,6 +47,9 @@ const under = (queryKey: QueryKey): Stale => ({ queryKey })
 const SELDOM_MS = 2_000
 const seldom = (stale: Stale): Stale => ({ ...stale, apart: SELDOM_MS })
 
+/** Every session ends with its cost, and the insights are asked for ten periods. */
+const INSIGHTS_MS = 60_000
+
 const runLists = (ticket: number) => [
   under(wfKeys.activeRuns),
   under(wfKeys.workflowRuns),
@@ -108,6 +111,7 @@ export function staleAfter(notice: Notice): Stale[] {
     case 'costs':
       return [
         under(keys.costsOverviews),
+        { ...under(keys.insights), apart: INSIGHTS_MS },
         ...(notice.ticket === undefined ? [] : [only(keys.ticketCosts(notice.ticket))]),
       ]
     case 'cron':

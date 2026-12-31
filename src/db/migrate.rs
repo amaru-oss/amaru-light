@@ -45,6 +45,7 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(FOLLOW_UP_PULL),
     Step::Sql(PLUGINS),
     Step::Sql(MARKETPLACES),
+    Step::Sql(EVENTS_MOVES),
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -450,6 +451,12 @@ CREATE TABLE marketplaces (
 INSERT INTO marketplaces (repo, created_at)
     VALUES ('amaru-oss/amaru-plugins', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
 ALTER TABLE plugin_versions ADD COLUMN source TEXT NOT NULL DEFAULT '';
+";
+
+/// Finds the tickets that moved in a period without reading what the agents
+/// said (`Store::moved`): the condition is the one of that query.
+const EVENTS_MOVES: &str = "
+CREATE INDEX events_moves ON events (at) WHERE kind IN ('STATE', 'UNBLOCKED');
 ";
 
 /// Bring the schema up to date.

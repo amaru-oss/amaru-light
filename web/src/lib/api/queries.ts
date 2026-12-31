@@ -109,6 +109,7 @@ export const keys = {
   notificationList: (filter: NotificationFilter) => ['notifications', 'list', filter] as const,
   readNotifications: ['notifications', 'read'] as const,
   costsOverviews: ['costs', 'overview'] as const,
+  insights: ['insights'] as const,
   ticketCosts: (id: number) => ['costs', 'ticket', id] as const,
 }
 
@@ -833,7 +834,7 @@ export function useFreeBuild() {
 
 // --- Cost tracking ---
 
-import type { CostsOverview, TicketCostView } from './types'
+import type { CostsOverview, Insights, TicketCostView } from './types'
 
 /** Costs over `period` (all time without it), for `project` (`owner/name`) or every project. */
 export const costsOverviewQuery = (period?: string, project?: string) =>
@@ -846,6 +847,16 @@ export const costsOverviewQuery = (period?: string, project?: string) =>
       const query = params.toString()
       return api.get<CostsOverview>(query ? `/api/costs?${query}` : '/api/costs')
     },
+  })
+
+/** What the bot did between two times, for `project` (`owner/name`) or every project. */
+export const insightsQuery = (from: string, to: string, project?: string) =>
+  queryOptions({
+    queryKey: [...keys.insights, from, to, project ?? 'all'] as const,
+    queryFn: () =>
+      api.get<Insights>(
+        `/api/insights?${new URLSearchParams({ from, to, ...(project ? { project } : {}) })}`,
+      ),
   })
 
 export const ticketCostsQuery = (id: number) =>
