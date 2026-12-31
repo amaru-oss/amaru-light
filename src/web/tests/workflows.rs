@@ -174,6 +174,9 @@ async fn assert_waiting(app: &Router, n: u64) {
     assert_eq!(list["total"], n, "{list}");
     let (_, counts) = call(app, get("/api/tickets/counts?repo=me/app")).await;
     assert_eq!(counts["waiting"], n);
+    // The Discussions page counts only the discussions that wait.
+    let (_, counts) = call(app, get("/api/tickets/counts?kind=discussion")).await;
+    assert_eq!(counts["waiting"], 0);
     let (_, runs) = call(app, get("/api/runs?workflow=gate&waiting=true")).await;
     assert_eq!(runs["total"], n, "{runs}");
     if n > 0 {

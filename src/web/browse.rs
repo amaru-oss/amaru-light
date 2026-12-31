@@ -187,16 +187,21 @@ pub(super) fn page(web: &Web, q: &ListQuery, page: i64) -> Result<Value, ApiErro
 #[serde(default)]
 struct CountQuery {
     repo: Option<String>,
+    /// Count only the tickets of this kind as waiting, as the Discussions
+    /// page lists them.
+    kind: Option<String>,
 }
 
 /// Tickets by state, all of them, the unfinished ones by agent and those
-/// that wait for a person's answer.
+/// that wait for a person's answer (of `kind`, when it is given).
 async fn counts(State(web): State<Web>, Query(q): Query<CountQuery>) -> ApiResult<Value> {
     let repo = given(q.repo.as_ref());
+    let kind = one_of("kind", q.kind.as_ref(), &["discussion"])?;
     let by_state = web.svc.store.state_counts(repo.as_deref())?;
     let total: i64 = by_state.values().sum();
     let waiting = web.svc.store.count_tickets(&TicketQuery {
         repo: repo.clone(),
+        kind,
         waiting: true,
         ..TicketQuery::default()
     })?;

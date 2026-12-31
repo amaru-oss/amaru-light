@@ -73,7 +73,8 @@ export const keys = {
   ticketPages: ['tickets', 'page'] as const,
   ticketPage: (params: string) => ['tickets', 'page', params] as const,
   ticketCountsAll: ['tickets', 'counts'] as const,
-  ticketCounts: (repo: string | undefined) => ['tickets', 'counts', repo ?? ''] as const,
+  ticketCounts: (repo: string | undefined, kind?: string) =>
+    ['tickets', 'counts', repo ?? '', ...(kind ? [kind] : [])] as const,
   projects: ['projects'] as const,
   projectEvents: (repo: string) => ['projects', repo, 'events'] as const,
   ticket: (id: number) => ['tickets', id] as const,
@@ -133,14 +134,20 @@ export const ticketPageQuery = (params: string) =>
     placeholderData: keepPreviousData,
   })
 
-/** Every ticket by state, and the unfinished ones by agent; of one project or of all. */
-export const ticketCountsQuery = (repo?: string) =>
+/**
+ * Every ticket by state, and the unfinished ones by agent; of one project or of
+ * all. With a `kind`, only the tickets of that kind count as waiting.
+ */
+export const ticketCountsQuery = (repo?: string, kind?: string) =>
   queryOptions({
-    queryKey: keys.ticketCounts(repo),
-    queryFn: () =>
-      api.get<TicketCounts>(
-        repo ? `/api/tickets/counts?repo=${encodeURIComponent(repo)}` : '/api/tickets/counts',
-      ),
+    queryKey: keys.ticketCounts(repo, kind),
+    queryFn: () => {
+      const params = new URLSearchParams()
+      if (repo) params.set('repo', repo)
+      if (kind) params.set('kind', kind)
+      const query = params.toString()
+      return api.get<TicketCounts>(`/api/tickets/counts${query ? `?${query}` : ''}`)
+    },
   })
 
 /** Off while notices tell of new output. */

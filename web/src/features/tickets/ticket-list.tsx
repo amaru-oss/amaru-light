@@ -47,8 +47,9 @@ export function TicketList({
 }) {
   const { openClaim, openDiscussion } = useShell()
   const { data: info, isError: infoFailed } = useQuery(infoQuery)
-  // Count in the project the list is filtered to, so the numbers match the rows.
-  const { data: counts } = useQuery(ticketCountsQuery(filters.repo))
+  // Count in the project, and of the kind, the list is filtered to, so the
+  // numbers match the rows.
+  const { data: counts } = useQuery(ticketCountsQuery(filters.repo, filters.kind))
   const page = useQuery({
     ...ticketPageQuery(ticketParams(filters, info?.states)),
     // A group needs the daemon's states: wait for them, or go by the states
