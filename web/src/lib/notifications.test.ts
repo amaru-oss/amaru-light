@@ -149,3 +149,9 @@ it('announces two rewrites in a row with the same title', () => {
   const second = hear([make(7, { description: 'c' })], first.heard)
   expect(second.said).toBe('Action required: me/app#7 is blocked')
 })
+
+it('an older alert that moves up into the page is not news', () => {
+  const first = hear([make(7)], null)
+  expect(hear([make(7), make(3)], first.heard).said).toBeNull()
+  expect(hear([make(8), make(7)], first.heard).said).toBe('Action required: me/app#8 is blocked')
+})

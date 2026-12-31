@@ -107,12 +107,15 @@ export function withHeard(before: Heard, notifications: Notification[]): Heard {
 /** What to say about the action-required ones that wait for someone and were not
  *  heard in their present words, if any. */
 export function announcement(notifications: Notification[], heard: Heard): string | null {
+  // An id not heard before is new only when it is above every id heard: an older
+  // alert that moves up into the newest page was already waiting, not news.
+  const newest = Math.max(0, ...heard.keys())
   const alerts = notifications.filter(
     (n) =>
       n.severity === 'action_required' &&
       !n.resolved_at &&
       !n.read_at &&
-      heard.get(n.id) !== wordsOf(n),
+      (heard.has(n.id) ? heard.get(n.id) !== wordsOf(n) : n.id > newest),
   )
   const [first] = alerts
   if (!first) return null

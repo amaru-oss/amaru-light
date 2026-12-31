@@ -131,23 +131,21 @@ test('shows and announces a new alert once, without a refresh', async ({ page })
 test('announces an alert rewritten under the same id, each time', async ({ page }) => {
   const state = await daemon(page)
   await page.goto('/')
+  await expect(bell(page)).toHaveAccessibleName('Notifications, 3 unread')
   const live = page.locator('header [aria-live="polite"]')
   const alert = { ...notifications[0]!, id: 10, title: 'acme/widgets#43 is blocked' }
   state.list = [alert, ...state.list]
   await tell(page)
   await expect(live).toHaveText('Action required: acme/widgets#43 is blocked')
-  // The daemon rewrites the alert: same id, new description, read_at cleared.
-  state.list = [
-    { ...alert, description: 'waits for review', read_at: null },
-    ...state.list.slice(1),
-  ]
-  await tell(page)
-  await expect(live).toHaveText('Action required: acme/widgets#43 is blocked')
-  // A second rewrite with the same title is said again, not left as it was.
-  state.list = [{ ...alert, description: 'waits for CI', read_at: null }, ...state.list.slice(1)]
-  await tell(page)
-  await expect(live).toHaveText('Action required: acme/widgets#43 is blocked')
-  await expect(live.locator('span')).toHaveCount(1)
+  // The daemon rewrites the alert twice: same id and title, new description.
+  for (const description of ['waits for review', 'waits for CI']) {
+    const said = await live.locator('span').elementHandle()
+    state.list = [{ ...alert, description, read_at: null }, ...state.list.slice(1)]
+    await tell(page)
+    // A new element, so that the same words are said again.
+    await expect.poll(() => said!.evaluate((el) => el.isConnected)).toBe(false)
+    await expect(live).toHaveText('Action required: acme/widgets#43 is blocked')
+  }
 })
 
 test('goes back with an error when marking fails', async ({ page }) => {
