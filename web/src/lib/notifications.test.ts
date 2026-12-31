@@ -1,7 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Notification, NotificationPage } from './api/types'
 import {
-  announcement,
   badgeText,
   bellLabel,
   isUnread,

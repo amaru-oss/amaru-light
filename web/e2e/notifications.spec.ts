@@ -137,7 +137,10 @@ test('announces an alert rewritten under the same id, each time', async ({ page 
   await tell(page)
   await expect(live).toHaveText('Action required: acme/widgets#43 is blocked')
   // The daemon rewrites the alert: same id, new description, read_at cleared.
-  state.list = [{ ...alert, description: 'waits for review', read_at: null }, ...state.list.slice(1)]
+  state.list = [
+    { ...alert, description: 'waits for review', read_at: null },
+    ...state.list.slice(1),
+  ]
   await tell(page)
   await expect(live).toHaveText('Action required: acme/widgets#43 is blocked')
   // A second rewrite with the same title is said again, not left as it was.
