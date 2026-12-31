@@ -44,21 +44,31 @@ path in it. Never add decisions or design documents here.
 
 ## Pre-push checks
 
-Run these before pushing. They match what CI runs.
+Run these before pushing. CI runs the rest: `make check` (every Rust test,
+the slow modules included) and `make itest`.
 
 ```sh
-make check        # cargo fmt --all -- --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace
-make itest        # amaru serve end to end against simhub: tests/serve.rs
+make fmt-check    # cargo fmt --all -- --check
+make clippy       # cargo clippy --locked --workspace --all-targets -- -D warnings
+make test-fast    # cargo test --locked --workspace, without the slow modules (SLOW_TESTS in the Makefile: lifecycle::, scheduler::)
 make web-check    # cd web && npm ci && npm run typecheck && npm run lint && npm run unused && npm run format:check && npm test && npm run build
 ```
 
+`make test-fast` leaves out `lifecycle::` and `scheduler::`, which build real
+Git repositories and take most of the time of `make test`. When your change
+touches them, run their tests related to it by name:
+`cargo test --locked -p amaru-light --lib -- <module or test name>`. For a
+scenario of `tests/serve.rs`, build the scripted agent first (`cargo build
+--locked -p simhub --bin simhub-agent`), then run that scenario alone:
+`cargo test --locked -p amaru-light --test serve -- --ignored --exact <name>`.
+`make check`, `make test` and `make itest` run everything, as CI does.
+
 When you change the store, the migrations, or the start and stop of `runtime/`, run
 `make test-postgres` too: it needs a PostgreSQL server at
-`AMARU_TEST_POSTGRES`, and `make check` skips its tests.
+`AMARU_TEST_POSTGRES`, and the other targets skip its tests.
 
-When you only change Rust code, `make check` and `make itest` are enough.
-When you only change files in `web/`, `make web-check` is enough. Run all
-three if you change both.
+When you only change Rust code, leave out `make web-check`. When you only
+change files in `web/`, `make web-check` is enough.
 
 Run `make image-check` too when you change the `Containerfile`, `packaging/`
 or anything the image copies.

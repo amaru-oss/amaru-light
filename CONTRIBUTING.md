@@ -30,12 +30,15 @@ Node.js 22 or later, and Podman or Docker for the image checks.
 ```sh
 make install        # the web page, then target/release/amaru, amaru-guard and amaru-bot
 make check          # cargo fmt --check, clippy -D warnings, cargo test
+make test-fast      # cargo test without the slow lifecycle:: and scheduler:: tests
 make itest          # amaru serve end to end against simhub (needs gh)
 make web-check      # the web page: type check, lint, unused code, format check, tests, build
 ```
 
 `make check`, `make web-check` and `make itest` (the end-to-end scenarios)
-are what CI runs. Run `make image-check` too when you change the
+are what CI runs. Before a push, `make fmt-check`, `make clippy`,
+`make test-fast` and the `lifecycle::`, `scheduler::` or `tests/serve.rs`
+tests related to your change are enough: CI runs the rest. Run `make image-check` too when you change the
 `Containerfile`, `packaging/` or anything the image copies. The tests need no credentials and no network.
 
 ## Make the change

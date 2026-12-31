@@ -13,6 +13,12 @@ The gates a change must pass, and how to report them. Full detail is in
 | Settings structs | `make check` | `examples/amaru.yaml`, `examples/daemon.yaml` and `examples/project.yaml` are loaded by tests: add new keys there |
 | `prompts/` | `make check` | prompts are compiled in; tests render them |
 
+Before a push, `make fmt-check`, `make clippy` and `make test-fast` (every
+Rust test but the slow `lifecycle::` and `scheduler::` modules, listed in
+`SLOW_TESTS` in the Makefile), plus the tests of those modules and the
+`tests/serve.rs` scenarios related to the change, are enough: CI runs
+`make check` and `make itest`.
+
 Narrow runs while you iterate: `cargo test --locked <module path>`,
 `cargo test -p amaru-guard`, `cd web && npx vitest run src/lib/<file>.test.ts`.
 
