@@ -1040,15 +1040,19 @@ impl Job<'_> {
         }
         let prompt = self.start_round(&pr, feedback, &notes).await?;
         let agent = self.phase_agent(Phase::Implement)?;
-        let before = self.head().await?;
+        let before = self.ticket.review.as_ref().and_then(|r| r.start.clone());
+        let before = before.context("the review round has no start")?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
         // Before anything else takes in more commits: it knows of these.
         self.ticket.taken_in.clear();
         let (report, challenges) = self.settle(report).await?;
         self.conclude_round(report, challenges, true).await?;
+        // The review turn's own words: a repair turn below concludes with its
+        // report too, which says how it put the branch in order.
+        let summary = self.ticket.summary.clone();
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Address review feedback").await?;
-        self.describe_if_moved(&before).await?;
+        self.describe_if_moved(&before, summary).await?;
         self.ticket.fix_rounds = 0;
         self.count_round();
         self.save()?;
@@ -1057,8 +1061,7 @@ impl Job<'_> {
 
     /// Keep the replies and the new decisions of a turn that answers the
     /// round on it, and record the report. The review turn (`own`) is the
-    /// round's: its replies and
-    /// decisions are the round's. A guidance turn adds to them, and keeps the
+    /// round's: its replies, decisions and summary are the round's. A guidance turn adds to them, and keeps the
     /// round's replies when it gives none. What `conclude` returns: the
     /// state of an escalation (#31).
     pub(super) async fn conclude_round(
@@ -1074,6 +1077,7 @@ impl Job<'_> {
             }
             if own {
                 round.assumptions = new;
+                round.summary = Some(report.summary.clone());
             } else {
                 round.assumptions.extend(new);
             }
@@ -1103,10 +1107,16 @@ impl Job<'_> {
         self.acknowledge(&feedback).await?;
         self.require_round_left(&feedback)?;
         let prompt = self.review_prompt(pr, &feedback, notes)?;
+        // A round that runs again after an interruption keeps where it
+        // started: the commits its first turn made are the round's.
+        let start = match self.ticket.review.as_ref().and_then(|r| r.start.clone()) {
+            Some(start) => start,
+            None => self.head().await?,
+        };
         self.ticket.review = Some(Box::new(ReviewRound {
             feedback,
-            replies: Vec::new(),
-            assumptions: Vec::new(),
+            start: Some(start),
+            ..ReviewRound::default()
         }));
         self.save()?;
         // The first turn of a fresh session, as after an escalation (#31),
@@ -1164,7 +1174,7 @@ impl Job<'_> {
         if !self.project.attribution.co_authors.is_empty() {
             prompt.push_str(NEW_IDS);
         }
-        prompt.push_str(self.description_note());
+        prompt.push_str(self.description_note(Some(&pr.body)));
         Ok(prompt)
     }
 
@@ -1437,7 +1447,7 @@ impl Job<'_> {
         self.ticket.addressing_feedback.clear();
         self.record_round(&left_open)?;
         self.post_replies(own, &round).await?;
-        self.post_feedback_note((own, pr), &round.assumptions, described)
+        self.post_feedback_note((own, pr), &round, described)
             .await?;
         if self.project.review.rerequest {
             self.rerequest((own, pr), &round).await;
@@ -1455,7 +1465,7 @@ impl Job<'_> {
     async fn post_feedback_note(
         &self,
         (own, pr): (&PrRef, &PullRequest),
-        assumptions: &[String],
+        round: &ReviewRound,
         described: bool,
     ) -> Result<()> {
         let skipped = if self.ticket.checks_skipped_by.is_some() {
@@ -1463,8 +1473,8 @@ impl Job<'_> {
         } else {
             ""
         };
-        let decisions = round_decisions(assumptions);
-        let what = self.round_summary(pr, described);
+        let decisions = round_decisions(&round.assumptions);
+        let what = self.round_summary(pr, round, described);
         let head = self.head().await?;
         let commit = head.get(..7).unwrap_or(&head);
         let note = format!(
@@ -1485,18 +1495,22 @@ impl Job<'_> {
 
     /// What the note says the round did: a link to the description when it
     /// is up to date (`described`) and shows this round's summary, otherwise
-    /// the summary itself. A round that changed nothing left the summary of
-    /// the change as it was: what it did is in its own summary only.
-    fn round_summary(&self, pr: &PullRequest, described: bool) -> String {
+    /// the round's summary itself. A round that changed nothing left the
+    /// summary of the change as it was: what it did is in its own summary
+    /// only. The round's summary, not `Ticket::summary`: a check fix or a
+    /// rebase turn between the round and the push overwrote that. A round
+    /// from before the round kept its summary falls back on it.
+    fn round_summary(&self, pr: &PullRequest, round: &ReviewRound, described: bool) -> String {
         let t = &self.ticket;
+        let own = round.summary.as_ref().or(t.summary.as_ref());
         let shown = t.impl_data().and_then(|d| d.described.as_ref());
-        if described && shown.is_none_or(|s| Some(s) == t.summary.as_ref()) {
+        if described && shown.is_none_or(|s| Some(s) == own) {
             format!(
                 ". The [description]({}) says what the change does now.",
                 pr.url
             )
         } else {
-            let summary = t.summary.clone().unwrap_or_default();
+            let summary = own.cloned().unwrap_or_default();
             format!(":\n\n{summary}")
         }
     }
@@ -1680,6 +1694,7 @@ mod tests {
                 })
                 .collect(),
             assumptions: Vec::new(),
+            ..ReviewRound::default()
         }
     }
 

@@ -2878,6 +2878,28 @@ async fn pull_request_after(said: &[&str]) -> (Fake, String) {
     (fake, body)
 }
 
+/// A step that commits and finishes gives the summary of the change, and is
+/// told so; one that commits and then stops does not: its reason for stopping
+/// is no description of the change.
+#[tokio::test]
+async fn only_a_finished_step_describes_the_change() {
+    let fake = Fake::new("").await;
+    fake.step_results(&[
+        r#"{"contract":2,"outcome":"completed","summary":"Added the feature"}"#,
+        r#"{"contract":2,"outcome":"blocked","summary":"Cannot reach the database","blocker":{"kind":"access","detail":"Give it a database"}}"#,
+    ]);
+    let graph = chain(vec![
+        agent("a", &json!({})),
+        agent("b", &json!({})),
+        system("publish"),
+    ]);
+    let ticket = run_flow(&fake, &graph).await;
+    assert_eq!(ticket.state, State::Blocked, "{:?}", ticket.reason);
+    let described = ticket.impl_data().and_then(|d| d.described.clone());
+    assert_eq!(described.as_deref(), Some("Added the feature"));
+    assert!(fake.prompts()[0].contains("summary of the whole change"));
+}
+
 const LEFT_OUT: &str = r#""complete":false,"#;
 const PART_LEFT_OUT: &str = "part of the issue is left out";
 const FINISHED: &str = r#""complete":true,"#;

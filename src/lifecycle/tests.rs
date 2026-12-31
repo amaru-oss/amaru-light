@@ -10071,6 +10071,84 @@ async fn a_description_without_amarus_markers_stays_as_it_is() {
     // Without an up-to-date description, the note carries the summary.
     let last = fake.forge.state().pr_comments.last().unwrap().1.clone();
     assert!(last.contains("Renamed"), "{last}");
+    // The agent was not told that its summary goes in the description.
+    let prompt = review_prompt(&fake);
+    assert!(prompt.contains("has no part of Amaru's"), "{prompt}");
+    assert!(!prompt.contains("your summary replaces"), "{prompt}");
+}
+
+#[tokio::test]
+async fn a_check_fix_after_the_round_keeps_the_rounds_summary() {
+    // The checks pass until the round renames the feature, and then until the
+    // fix turn adds its file.
+    let fake = Fake::new("! grep -q renamed feature.txt || test -f fixed.txt").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    std::fs::write(
+        fake.dir.path().join("agent/fix-result"),
+        r#"{"status":"done","summary":"The machine was not ready"}"#,
+    )
+    .unwrap();
+    let ticket = Box::pin(review_round(&fake, ticket)).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(fake.prompts().iter().any(|p| p.contains("project check")));
+    let body = description_of_100(&fake);
+    assert!(body.contains("## Summary\nRenamed"), "{body}");
+    assert!(!body.contains("not ready"), "{body}");
+    let last = fake.forge.state().pr_comments.last().unwrap().1.clone();
+    assert!(last.contains("](https://example.com/pr/100)"), "{last}");
+    assert!(!last.contains("not ready"), "{last}");
+}
+
+#[tokio::test]
+async fn a_repair_after_the_round_keeps_the_rounds_summary() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.upstream_commit("feature.txt", "theirs\n").await;
+    // The review turn leaves its rebase unfinished: a repair turn finishes it.
+    std::fs::write(fake.dir.path().join("agent/half-rebase"), "").unwrap();
+    fake.forge.add_feedback(rebase_review());
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.summary.as_deref(), Some("Put the branch in order"));
+    let body = description_of_100(&fake);
+    assert!(body.contains("## Summary\nRebased"), "{body}");
+    assert!(!body.contains("Put the branch in order"), "{body}");
+}
+
+#[tokio::test]
+async fn a_round_that_runs_again_keeps_the_commits_of_its_first_turn() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    // The first turn fails, as one cut off after it committed.
+    std::fs::write(fake.dir.path().join("agent/fail"), "").unwrap();
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    assert!(job.drive().await.is_err());
+    let ticket = job.into_ticket();
+    let worktree = ticket.worktree.clone().unwrap();
+    std::fs::write(worktree.join("feature.txt"), "renamed\n").unwrap();
+    let author = [
+        "-c",
+        "user.name=agent",
+        "-c",
+        "user.email=agent@example.com",
+    ];
+    run_git(
+        &worktree,
+        &[&author[..], &["commit", "-qam", "rename"]].concat(),
+    )
+    .await;
+    std::fs::remove_file(fake.dir.path().join("agent/fail")).unwrap();
+    // Run again, the agent finds its work done and only reports it.
+    std::fs::write(fake.dir.path().join("agent/no-change"), "").unwrap();
+    let ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let body = description_of_100(&fake);
+    assert!(body.contains("## Summary\nRenamed"), "{body}");
+    assert!(body.contains("- rename"), "{body}");
 }
 
 #[tokio::test]

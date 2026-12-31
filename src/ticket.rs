@@ -978,6 +978,16 @@ pub struct ReviewRound {
     /// Choices the agent made in this round, for the reviewer.
     #[serde(default)]
     pub assumptions: Vec<String>,
+    /// What the round did, in the words of its review turn (or of guidance
+    /// that changed the branch during it): `Ticket::summary` is overwritten
+    /// by every later turn, such as a check fix before the push.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// The commit the branch was on when the round started, so that a turn
+    /// that runs again after an interruption still sees the commits it made
+    /// the first time. `None` on a round from before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
 }
 
 impl Ticket {

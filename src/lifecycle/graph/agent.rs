@@ -252,6 +252,10 @@ const fn session(mode: SessionMode) -> Session {
     }
 }
 
+/// Appended to the prompt of an implementation's agent step: a step that
+/// commits gives the summary the pull request's description shows.
+const STEP_DESCRIBES: &str = "\n\nWhen you commit changes in this step, Amaru shows your summary as the summary of the whole change in the pull request's description: write it for the whole change on the branch as it is now, not only for this step.";
+
 /// Whether a step's agent follows the ticket's effort level: an agent step with
 /// no explicit `agent`. A step that names its agent is the author's choice, and
 /// never escalates onto another one (#31).
@@ -268,7 +272,7 @@ impl Job<'_> {
         let mode = session(spec.session);
         Box::pin(self.prepare_agent_input()).await?;
         let prompt = self.step_prompt(t, spec).await?;
-        let prompt = self.with_guidance(prompt)?;
+        let prompt = self.with_guidance(prompt)? + self.step_describes();
         let before = self.head().await?;
         let report = self.step_turn(&agent, &prompt, mode).await?;
         let (report, invalid) = Box::pin(self.challenge((t, spec), &agent, report)).await?;
@@ -292,10 +296,32 @@ impl Job<'_> {
             return Ok(Exec::Ended(Box::new(Outcome::failed(error))));
         }
         self.record_report(t.run.id, &report).await?;
-        // A step that changed the branch says what the change is now; one that
-        // only looked at it (a review, an analysis) does not.
-        self.describe_if_moved(&before).await?;
+        self.describe_step(&before, &report).await?;
         Ok(Exec::Ended(Box::new(outcome(&report))))
+    }
+
+    /// What an implementation's step is told about the summary of the
+    /// change: empty for another goal, which keeps none.
+    fn step_describes(&self) -> &'static str {
+        if self.ticket.impl_data().is_some() {
+            STEP_DESCRIBES
+        } else {
+            ""
+        }
+    }
+
+    /// A step that changed the branch from `before` and finished says what
+    /// the change is now; one that only looked at it (a review, an analysis)
+    /// does not, and neither does the reason a step that stopped gives.
+    async fn describe_step(&mut self, before: &str, report: &StepReport) -> Result<()> {
+        if matches!(
+            kind_of(report).0,
+            OutcomeKind::Completed | OutcomeKind::Handover
+        ) {
+            self.describe_if_moved(before, Some(report.summary.clone()))
+                .await?;
+        }
+        Ok(())
     }
 
     /// Send a report that does not fit the step back to the agent; returns

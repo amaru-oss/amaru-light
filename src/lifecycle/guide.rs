@@ -227,8 +227,9 @@ impl Job<'_> {
         let mut vars = self.issue_vars();
         vars.push(("guidance".into(), directions(guidance)));
         vars.push(("situation".into(), self.situation(guidance)));
-        let prompt =
-            self.svc.prompts.render("guide", &as_refs(&vars)) + self.description_note() + notes;
+        let body = self.pr_body_now().await?;
+        let note = self.description_note(body.as_deref());
+        let prompt = self.svc.prompts.render("guide", &as_refs(&vars)) + note + notes;
         self.fresh_prompt(prompt).await
     }
 
@@ -250,7 +251,14 @@ impl Job<'_> {
             // guidance next.
             return Ok(true);
         }
-        self.describe_if_moved(before).await?;
+        let summary = self.ticket.summary.clone();
+        if self.describe_if_moved(before, summary.clone()).await?
+            && let Some(round) = self.ticket.review.as_mut()
+        {
+            // The description now shows this turn's summary: the round's note
+            // links to it.
+            round.summary = summary;
+        }
         self.require_commits().await?;
         Ok(false)
     }

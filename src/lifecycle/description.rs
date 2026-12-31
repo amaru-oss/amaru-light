@@ -6,9 +6,21 @@ const START: &str =
     "<!-- amaru:description: Amaru rewrites the text up to its end marker after each round -->";
 const END: &str = "<!-- /amaru:description -->";
 
-/// `text` between the markers, as a new pull request's description.
+/// `text` between the markers, as a new pull request's description. A
+/// marker inside `text`, as in a summary that quotes one, is escaped: the
+/// next round would otherwise end Amaru's part there, and leave the rest of
+/// the old text below it for good. GitHub shows `&lt;` as `<`.
 pub(super) fn block(text: &str) -> String {
+    let text = text
+        .replace("<!-- amaru:description", "&lt;!-- amaru:description")
+        .replace("<!-- /amaru:description", "&lt;!-- /amaru:description");
     format!("{START}\n{text}\n{END}")
+}
+
+/// Whether `body` has Amaru's part, which `replace` brings up to date.
+pub(super) fn has_block(body: &str) -> bool {
+    body.find(START)
+        .is_some_and(|start| body[start..].contains(END))
 }
 
 /// `body` with the text between its markers replaced by `text`, but for the
@@ -71,6 +83,17 @@ mod tests {
         // An end marker before the start does not count.
         let reversed = format!("{END}\n{START}");
         assert_eq!(replace(&reversed, "new"), None);
+    }
+
+    #[test]
+    fn a_marker_in_the_text_does_not_end_the_block() {
+        let quoted = format!("Writes the text up to `{END}`.");
+        let body = format!("{}\n\nAfter.", block(&format!("Closes #1\n\n{quoted}")));
+        assert!(has_block(&body));
+        let new = replace(&body, "Closes #1\n\nnew").unwrap();
+        assert_eq!(new, format!("{}\n\nAfter.", block("Closes #1\n\nnew")));
+        assert!(!has_block("Written by hand."));
+        assert!(!has_block(&block("old").replace(END, "")));
     }
 
     #[test]

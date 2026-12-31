@@ -661,7 +661,7 @@ impl Job<'_> {
         if !escalated {
             // An escalated turn did not finish the work: the stronger agent's
             // describes the change.
-            self.describe_change()?;
+            self.describe_change(self.ticket.summary.clone())?;
         }
         self.commit_leftovers("Complete the agent's changes")
             .await?;
@@ -672,12 +672,11 @@ impl Job<'_> {
         Ok(false)
     }
 
-    /// Take the agent's latest summary as the summary of the whole change,
+    /// Take `summary`, a turn's report, as the summary of the whole change,
     /// which the pull request's description shows. Only after a turn that
     /// describes the change: a turn that fixed a check or a finding of the
     /// self-review says what it fixed, which the commit list shows.
-    pub(super) fn describe_change(&mut self) -> Result<()> {
-        let summary = self.ticket.summary.clone();
+    pub(super) fn describe_change(&mut self, summary: Option<String>) -> Result<()> {
         // Only an implementation keeps it; another goal's pull request shows
         // its latest summary.
         if let Some(data) = self.ticket.impl_data_mut() {
@@ -691,15 +690,22 @@ impl Job<'_> {
         self.svc.workspace.head(&self.worktree()?).await
     }
 
-    /// Take the agent's latest summary as the summary of the change when the
-    /// turn moved the branch from `before`. A turn that changed nothing (it
-    /// answered a question, or skipped what it was asked) leaves the
-    /// description of the change as it was.
-    pub(super) async fn describe_if_moved(&mut self, before: &str) -> Result<()> {
+    /// Take `summary` as the summary of the change when the turn moved the
+    /// branch from `before`; true when it did. A turn that changed nothing
+    /// (it answered a question, or skipped what it was asked) leaves the
+    /// description of the change as it was. The caller passes the summary
+    /// of the turn that did the work: a repair turn after it overwrites
+    /// `Ticket::summary`.
+    pub(super) async fn describe_if_moved(
+        &mut self,
+        before: &str,
+        summary: Option<String>,
+    ) -> Result<bool> {
         if self.head().await? == before {
-            return Ok(());
+            return Ok(false);
         }
-        self.describe_change()
+        self.describe_change(summary)?;
+        Ok(true)
     }
 
     /// Stop the ticket when its branch has nothing on top of the base, with
@@ -1450,12 +1456,36 @@ impl Job<'_> {
             == Some(crate::ticket::AdoptMode::Babysit)
     }
 
+    /// The description of the ticket's pull request as it reads now, for
+    /// `description_note`; `None` before the pull request is open, for a
+    /// babysat one (its note does not depend on it), and when the forge
+    /// cannot say: that is logged, and the agent hears what it hears on a
+    /// pull request with Amaru's markers, which is what Amaru opens. One call.
+    pub(super) async fn pr_body_now(&self) -> Result<Option<String>> {
+        let Some(own) = self.ticket.pr().filter(|_| !self.babysits()) else {
+            return Ok(None);
+        };
+        match self.svc.forge.pr(&own.repo, own.number).await {
+            Ok(pr) => Ok(Some(pr.body)),
+            Err(e) => {
+                self.log(&format!(
+                    "cannot read the pull request's description: {e:#}"
+                ));
+                Ok(None)
+            }
+        }
+    }
+
     /// What the agent of a review round or of guidance is told about the pull
-    /// request's description, so that a reply does not claim an edit that
-    /// did not happen.
-    pub(super) fn description_note(&self) -> &'static str {
+    /// request's description, `body` (`None` before the pull request is
+    /// open, when Amaru writes it in full), so that a reply does not claim an
+    /// edit that did not happen: `update_description` leaves the description
+    /// of a babysat pull request, and one without Amaru's markers, as it is.
+    pub(super) fn description_note(&self, body: Option<&str>) -> &'static str {
         if self.babysits() {
             KEPT_DESCRIPTION
+        } else if body.is_some_and(|b| !description::has_block(b)) {
+            UNMARKED_DESCRIPTION
         } else {
             DESCRIBED
         }
@@ -1841,7 +1871,12 @@ fn bullets(items: &[String]) -> String {
 
 /// For the agent of a turn after which Amaru updates the pull request's
 /// description, and takes its summary when it changed the branch.
-const DESCRIBED: &str = "\nAmaru updates the pull request's description after the push with its decisions and commit list. When this turn changes the branch, your summary replaces the summary there, so write it for the whole change on the branch as it is now, not only for this turn, and correct whatever the description says that is no longer true; what this turn changed goes in your replies. Do not edit the description yourself. When a person took Amaru's markers out of the description, Amaru leaves it as it is.\n";
+const DESCRIBED: &str = "\nAmaru updates the pull request's description after the push with its decisions and commit list. When this turn changes the branch, your summary replaces the summary there, so write it for the whole change on the branch as it is now, not only for this turn, and correct whatever the description says that is no longer true; what this turn changed goes in your replies. Do not edit the description yourself.\n";
+
+/// For the agent of a pull request whose description has no block of
+/// Amaru's: a person took the markers out, or Amaru opened it before it wrote
+/// them.
+const UNMARKED_DESCRIPTION: &str = "\nAmaru does not change the pull request's description, which has no part of Amaru's, and posts your summary as a comment. Never say in a reply that the description was changed.\n";
 
 /// For the agent of a pull request that Amaru looks after for its author.
 const KEPT_DESCRIPTION: &str = "\nThe pull request's description belongs to its author: Amaru does not change it, and posts your summary as a comment. Never say in a reply that the description was changed.\n";
