@@ -340,7 +340,7 @@ async fn repos(hub: &Hub, req: &Req, repo: &str, rest: &[&str]) -> Result<Option
     let answer = match (rest, number) {
         ([], _) if get => repository(hub, req, repo),
         (["forks"], _) if post => fork(hub, req, repo).await?,
-        (["merge-upstream"], _) if post => merge_upstream(hub, req, repo).await?,
+        (["merge-upstream" | "compare", ..], _) => return forks(hub, req, repo, rest).await,
         (["milestones"], _) if get => (StatusCode::OK, json!([])),
         (["commits", sha, "check-runs"], _) if get => check_runs(hub, req, repo, sha),
         (["actions", "runs"], _) if get => list_runs(hub, req, repo),
@@ -742,6 +742,68 @@ fn change_state(hub: &Hub, req: &Req, (repo, number): (&str, u64)) -> Option<Ans
     }
     item.touch();
     None
+}
+
+/// The routes a fork is synced through: `merge-upstream`, and `compare`
+/// with the repository it was forked from.
+async fn forks(hub: &Hub, req: &Req, repo: &str, rest: &[&str]) -> Result<Option<Answer>> {
+    Ok(Some(match rest {
+        ["merge-upstream"] if req.method == Method::POST => merge_upstream(hub, req, repo).await?,
+        ["compare", basehead] if req.method == Method::GET => {
+            return compare(hub, repo, basehead).await;
+        }
+        _ => return Ok(None),
+    }))
+}
+
+/// `GET /repos/{r}/compare/{base}...{head}`: how far `head` of `repo` is
+/// ahead of and behind `base`. The base may name the owner of `repo` or of
+/// its parent (`owner:branch`), and the head only a branch of `repo`; any
+/// other form is a route simhub does not know.
+async fn compare(hub: &Hub, repo: &str, basehead: &str) -> Result<Option<Answer>> {
+    let Some((base, head)) = basehead.split_once("...") else {
+        return Ok(None);
+    };
+    let (owner, base) = base.split_once(':').unwrap_or(("", base));
+    let other = match hub.lock().repo(repo) {
+        None => return Ok(Some(not_found())),
+        Some(r) => compared_repo(r, owner),
+    };
+    let Some(other) = other else {
+        return Ok(None);
+    };
+    let (ours, theirs) = (hub.path(repo), hub.path(&other));
+    let missing = git::head_sha(&ours, head).await?.is_empty();
+    if missing || git::head_sha(&theirs, base).await?.is_empty() {
+        return Ok(Some(not_found()));
+    }
+    let (ahead, behind) = git::compare(&ours, (&theirs, base), head).await?;
+    Ok(Some((StatusCode::OK, compared(ahead, behind))))
+}
+
+/// The repository a compare base names by its `owner`: `repo` itself or
+/// its parent, `None` for any other.
+fn compared_repo(repo: &Repo, owner: &str) -> Option<String> {
+    let owns = |name: &str| {
+        name.split('/')
+            .next()
+            .is_some_and(|o| o.eq_ignore_ascii_case(owner))
+    };
+    if owner.is_empty() || owns(&repo.full_name) {
+        return Some(repo.full_name.clone());
+    }
+    repo.parent.clone().filter(|p| owns(p))
+}
+
+/// GitHub's answer to a compare `ahead` and `behind` its base.
+fn compared(ahead: u64, behind: u64) -> Value {
+    let status = match (ahead, behind) {
+        (0, 0) => "identical",
+        (_, 0) => "ahead",
+        (0, _) => "behind",
+        _ => "diverged",
+    };
+    json!({ "status": status, "ahead_by": ahead, "behind_by": behind, "total_commits": ahead })
 }
 
 /// Bring a branch of a fork up to its upstream, as GitHub's `merge-upstream`
@@ -1994,6 +2056,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(parents, format!("{}\n{}", ours.unwrap(), theirs.unwrap()));
+    }
+
+    #[tokio::test]
+    async fn compares_a_fork_with_its_parent_before_and_after_a_merge() {
+        let (_dir, sim) = hub().await;
+        let lag = async |sim: &Simhub| {
+            let value = get(sim, "/repos/bot/app/compare/org:main...main").await.1;
+            (value["ahead_by"].as_u64(), value["behind_by"].as_u64())
+        };
+        assert_eq!(lag(&sim).await, (Some(0), Some(0)));
+        sim.push("bot/app", "main", &[("mine", "mine\n")])
+            .await
+            .unwrap();
+        sim.push("org/app", "main", &[("later", "later\n")])
+            .await
+            .unwrap();
+        assert_eq!(lag(&sim).await, (Some(1), Some(1)));
+        // A clean merge-upstream leaves it no longer behind, but ahead.
+        assert_eq!(sync(&sim, "bot", "bot/app").await.0, StatusCode::OK);
+        assert_eq!(lag(&sim).await, (Some(2), Some(0)));
+        let missing = get(&sim, "/repos/bot/app/compare/org:gone...main").await.0;
+        assert_eq!(missing, StatusCode::NOT_FOUND);
+        sim.check_no_unknown().unwrap();
+        // A base outside the fork's network is a form simhub does not know.
+        get(&sim, "/repos/bot/app/compare/else:main...main").await;
+        assert!(sim.check_no_unknown().is_err());
     }
 
     #[tokio::test]

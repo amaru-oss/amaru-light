@@ -263,6 +263,23 @@ pub async fn sync_branch(fork: &Path, upstream: &Path, branch: &str) -> Result<S
     Ok(Sync::Merged)
 }
 
+/// How many commits `head` of `repo` has that `base` of `other` lacks, and
+/// how many it lacks, as `(ahead, behind)`: what GitHub's compare counts.
+pub async fn compare(repo: &Path, (other, base): (&Path, &str), head: &str) -> Result<(u64, u64)> {
+    let theirs = "refs/simhub/compare";
+    let spec = format!("+refs/heads/{base}:{theirs}");
+    git(repo, &["fetch", "-q", &other.to_string_lossy(), &spec]).await?;
+    let ours = format!("refs/heads/{head}");
+    let number = |n: String| {
+        n.trim()
+            .parse::<u64>()
+            .context("git rev-list --count gave no number")
+    };
+    let ahead = number(count(repo, theirs, &ours).await?)?;
+    let behind = number(count(repo, &ours, theirs).await?)?;
+    Ok((ahead, behind))
+}
+
 /// How many commits `to` has that `from` lacks.
 async fn count(repo: &Path, from: &str, to: &str) -> Result<String> {
     git(repo, &["rev-list", "--count", &format!("{from}..{to}")]).await

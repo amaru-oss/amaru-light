@@ -863,21 +863,21 @@ pub trait Forge: Send + Sync {
     ) -> Result<Option<String>> {
         anyhow::bail!("this forge cannot list the review requests of {repo}#{pr}")
     }
-    /// Close a pull request without merging it, with `comment` posted on it
-    /// first.
-    async fn close_pr(&self, repo: &str, number: u64, comment: &str) -> Result<()> {
-        let _ = comment;
+    /// Close a pull request without merging it. It only closes: a caller
+    /// that leaves a note posts it with [`Forge::comment_on_pr`] first and
+    /// records that it did, so that a retry after a failed close does not
+    /// post it twice. Closing a closed pull request changes nothing; a merged
+    /// one cannot be closed (GitHub answers 422).
+    async fn close_pr(&self, repo: &str, number: u64) -> Result<()> {
         anyhow::bail!("cannot close {repo}#{number}: not supported by this forge")
     }
     /// Bring `branch` of the fork `fork` up to the same branch of the
     /// repository it was forked from, so that a pull request from the fork
-    /// does not show upstream's newer commits as its own. Fails with
-    /// [`ForkDiverged`] when the fork's branch has commits upstream lacks:
-    /// GitHub then either refuses on a conflict, leaving
-    /// the branch as it was, or merges upstream in with a merge commit, which
-    /// leaves the branch different from upstream's. A fork branch that is
-    /// not behind upstream is left as it is, even with commits of its own:
-    /// GitHub answers that there is nothing to merge.
+    /// does not show upstream's newer commits as its own. A branch that is
+    /// already upstream's is left as it is. Fails with [`ForkDiverged`]
+    /// whenever the fork's branch has commits upstream lacks, on every call
+    /// until a person resets it: the branch is checked before anything is
+    /// merged, so the answer does not depend on what an earlier call did.
     async fn sync_fork(&self, fork: &str, branch: &str) -> Result<()> {
         anyhow::bail!("cannot sync {branch} of {fork}: not supported by this forge")
     }
@@ -888,23 +888,20 @@ pub trait Forge: Send + Sync {
 }
 
 /// A fork sync could not make the fork's `branch` the same as upstream's,
-/// because the fork has commits upstream lacks: `merged` when the forge
-/// merged upstream in with a merge commit, otherwise it refused on a conflict
-/// and left the branch as it was. Retrying does not help: a person must
-/// reset the branch, so the lifecycle stops the ticket on it.
+/// because the branch has commits upstream lacks: its own, or a merge commit
+/// from an earlier sync. Retrying does not help: a person must reset the
+/// branch, so the lifecycle stops the ticket on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForkDiverged {
     pub fork: String,
     pub branch: String,
-    pub merged: bool,
 }
 
 impl ForkDiverged {
-    pub fn error(fork: &str, branch: &str, merged: bool) -> anyhow::Error {
+    pub fn error(fork: &str, branch: &str) -> anyhow::Error {
         Self {
             fork: fork.to_owned(),
             branch: branch.to_owned(),
-            merged,
         }
         .into()
     }
@@ -912,15 +909,10 @@ impl ForkDiverged {
 
 impl std::fmt::Display for ForkDiverged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { fork, branch, .. } = self;
-        let what = if self.merged {
-            "GitHub merged upstream into it with a merge commit"
-        } else {
-            "merging upstream into it conflicts"
-        };
+        let Self { fork, branch } = self;
         write!(
             f,
-            "cannot bring {branch} of the fork {fork} up to upstream: it has commits upstream does not have and {what}; reset it to upstream's {branch} by hand"
+            "cannot bring {branch} of the fork {fork} up to upstream: it has commits upstream does not have; reset it to upstream's {branch} by hand"
         )
     }
 }
