@@ -456,7 +456,8 @@ ALTER TABLE plugin_versions ADD COLUMN source TEXT NOT NULL DEFAULT '';
 /// Finds the tickets that moved in a period without reading what the agents
 /// said (`Store::moved`): the condition is the one of that query.
 const EVENTS_MOVES: &str = "
-CREATE INDEX events_moves ON events (at) WHERE kind IN ('STATE', 'UNBLOCKED');
+CREATE INDEX events_moves ON events (at)
+    WHERE kind IN ('STATE', 'UNBLOCKED', 'PUBLISH', 'CANCELLED');
 ";
 
 /// Bring the schema up to date.

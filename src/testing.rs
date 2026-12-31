@@ -1637,6 +1637,20 @@ impl Fake {
         job.into_ticket()
     }
 
+    /// What the Insights page counts of all tickets.
+    pub fn work(&self) -> crate::insights::Work {
+        let to = chrono::Utc::now() + chrono::Duration::hours(1);
+        let from = to - chrono::Duration::days(1);
+        let (first, last) = (from.to_rfc3339(), to.to_rfc3339());
+        let span = crate::db::Span {
+            repo: None,
+            from: &first,
+            to: &last,
+        };
+        let moved = self.svc.store.moved(span).unwrap();
+        crate::insights::Work::count(&moved, crate::insights::Period { from, to })
+    }
+
     /// Let a blocked ticket and its run go on, as every way to unblock does.
     pub fn unblock(&self, ticket: &mut Ticket) {
         crate::lifecycle::unblock(ticket);

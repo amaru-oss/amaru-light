@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Move {
     pub at: String,
-    /// `STATE`, `UNBLOCKED`, `GUIDANCE`, `RETRIED` or `CHECK_FAILED`.
+    /// One of the kinds that [`Store::moved`] reads.
     pub kind: String,
     pub from: Option<String>,
     pub to: Option<String>,
@@ -108,9 +108,11 @@ impl Store {
                    FROM events e
                    WHERE e.ticket_id IN (
                        SELECT m.ticket_id FROM events m JOIN tickets t ON t.id = m.ticket_id
-                       WHERE m.kind IN ('STATE', 'UNBLOCKED') AND m.at >= ?2 AND m.at < ?3
+                       WHERE m.kind IN ('STATE', 'UNBLOCKED', 'PUBLISH', 'CANCELLED')
+                         AND m.at >= ?2 AND m.at < ?3
                          AND (?1 IS NULL OR t.repo = ?1 COLLATE NOCASE))
-                     AND e.kind IN ('STATE', 'UNBLOCKED', 'GUIDANCE', 'RETRIED', 'CHECK_FAILED')
+                     AND e.kind IN ('STATE', 'UNBLOCKED', 'PUBLISH', 'CANCELLED', 'REOPENED',
+                                    'GUIDANCE', 'RETRIED', 'SKIP_CHECKS', 'CHECK_FAILED')
                    ORDER BY e.id";
         self.with(|c| {
             let mut stmt = c.prepare(sql)?;
