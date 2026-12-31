@@ -267,6 +267,35 @@ fn the_process_of_a_plugin_loads_one() {
     assert_eq!(said, Said::Ready);
 }
 
+/// What stops the process before it reads the plugin reaches the daemon on
+/// stdout, not only on the standard error that nobody reads. Linux does not
+/// open a socket through `/dev/stdin`, so a socket as stdin makes it fail there.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_process_of_a_plugin_says_why_it_cannot_start() {
+    use amaru_plugin::protocol::Said;
+    use std::{io::BufRead, os::fd::OwnedFd, os::unix::net::UnixStream};
+    let (end, _kept) = UnixStream::pair().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_amaru"))
+        .arg("plugin-host")
+        .stdin(std::process::Stdio::from(OwnedFd::from(end)))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut heard = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut heard)
+        .unwrap();
+    let status = child.wait().unwrap();
+    let said: Said = serde_json::from_str(&heard).unwrap_or_else(|e| panic!("{e}: {heard:?}"));
+    assert!(
+        matches!(&said, Said::Broke(why) if why.starts_with("cannot read the plugin")),
+        "{said:?}"
+    );
+    assert!(!status.success());
+}
+
 /// The process that runs a plugin may not take more than 1 GB, also while it
 /// compiles the file.
 #[cfg(target_os = "linux")]

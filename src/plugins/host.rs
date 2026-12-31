@@ -116,7 +116,8 @@ fn tell_unlimited() {
     TOLD.call_once(|| {
         amaru_support::log(
             "plugins run without the 1 GB memory limit of their process: macOS refuses it; \
-             their own memory is still capped at 128 MB and their time is bounded",
+             compiling a plugin has no memory limit, but its own memory is still capped \
+             at 128 MB and its time is bounded",
         );
     });
 }
