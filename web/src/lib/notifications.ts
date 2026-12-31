@@ -91,14 +91,46 @@ export function relatedProject(n: Notification): string | null {
   return n.title.toLowerCase().includes(n.repo.toLowerCase()) ? null : n.repo
 }
 
-/** What to say about the action-required ones newer than `seen`, if any. */
-export function announcement(notifications: Notification[], seen: number): string | null {
+/** The words an alert is announced with: a rewrite under the same id changes them. */
+const wordsOf = (n: Notification) => `${n.title}\n${n.description ?? ''}`
+
+/** What screen reader users were told, by notification id, in the words it had then. */
+export type Heard = ReadonlyMap<number, string>
+
+/** `before`, plus the words of every notification in `notifications` as they are now. */
+export function withHeard(before: Heard, notifications: Notification[]): Heard {
+  const next = new Map(before)
+  for (const n of notifications) next.set(n.id, wordsOf(n))
+  return next
+}
+
+/** What to say about the action-required ones that wait for someone and were not
+ *  heard in their present words, if any. */
+export function announcement(notifications: Notification[], heard: Heard): string | null {
+  // An id not heard before is new only when it is above every id heard: an older
+  // alert that moves up into the newest page was already waiting, not news.
+  const newest = Math.max(0, ...heard.keys())
   const alerts = notifications.filter(
-    (n) => n.id > seen && n.severity === 'action_required' && !n.resolved_at && !n.read_at,
+    (n) =>
+      n.severity === 'action_required' &&
+      !n.resolved_at &&
+      !n.read_at &&
+      (heard.has(n.id) ? heard.get(n.id) !== wordsOf(n) : n.id > newest),
   )
   const [first] = alerts
   if (!first) return null
   return alerts.length === 1
     ? `Action required: ${first.title}`
     : plural(alerts.length, 'new notification requires', 'new notifications require') + ' action'
+}
+
+/** One page of notifications against what was heard before it: what to say now, if
+ *  anything, and the record after. `heard` is null on the first load, and what was
+ *  there then is not news. */
+export function hear(
+  notifications: Notification[],
+  heard: Heard | null,
+): { said: string | null; heard: Heard } {
+  const said = heard === null ? null : announcement(notifications, heard)
+  return { said, heard: withHeard(heard ?? new Map(), notifications) }
 }

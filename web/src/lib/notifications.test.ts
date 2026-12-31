@@ -1,12 +1,12 @@
 import { expect, it } from 'vitest'
 import type { Notification, NotificationPage } from './api/types'
 import {
-  announcement,
   badgeText,
   bellLabel,
   isUnread,
   notificationTarget,
   relatedProject,
+  hear,
   unreadCount,
 } from './notifications'
 
@@ -104,14 +104,54 @@ it('caps the badge, and names the whole count', () => {
   ])
 })
 
-it('announces only new alerts that wait for someone', () => {
+it('announces only alerts that wait for someone and were not heard', () => {
   const quiet = [
     make(9, { severity: 'error' }),
     make(8, READ),
     make(7, { resolved_at: '2026-01-02T00:00:00Z' }),
   ]
-  expect(announcement(quiet, 5)).toBeNull()
-  expect(announcement([make(6), ...quiet], 5)).toBe('Action required: me/app#6 is blocked')
-  expect(announcement([make(6)], 6)).toBeNull()
-  expect(announcement([make(7), make(6)], 5)).toBe('2 new notifications require action')
+  // Id 5 was on the first load, so it is heard already.
+  const before = hear([make(5)], null).heard
+  expect(hear(quiet, before).said).toBeNull()
+  expect(hear([make(6), ...quiet], before).said).toBe('Action required: me/app#6 is blocked')
+  expect(hear([make(6)], hear([make(6)], null).heard).said).toBeNull()
+  expect(hear([make(7), make(6)], before).said).toBe('2 new notifications require action')
+})
+
+it('says nothing on the first load, but announces an alert that comes after it', () => {
+  const first = hear([make(7), make(6)], null)
+  expect(first.said).toBeNull()
+  expect(hear([make(7), make(6)], first.heard).said).toBeNull()
+  const later = hear([make(8), make(7), make(6)], first.heard)
+  expect(later.said).toBe('Action required: me/app#8 is blocked')
+})
+
+it('announces a rewrite under the same id once, and not a repeat of it', () => {
+  const before = [make(7, { description: 'waits for CI' })]
+  const heard = hear(before, null).heard
+  // A rewrite: the id stays, the description changes and read_at is cleared.
+  const rewritten = [
+    make(7, { description: 'waits for review', updated_at: '2026-01-03T00:00:00Z' }),
+  ]
+  const once = hear(rewritten, heard)
+  expect(once.said).toBe('Action required: me/app#7 is blocked')
+  // The same words again, with a new count and time: nothing is said.
+  const repeated = [
+    make(7, { description: 'waits for review', count: 2, updated_at: '2026-01-04T00:00:00Z' }),
+  ]
+  expect(hear(repeated, once.heard).said).toBeNull()
+})
+
+it('announces two rewrites in a row with the same title', () => {
+  const start = hear([make(7, { description: 'a' })], null).heard
+  const first = hear([make(7, { description: 'b' })], start)
+  expect(first.said).toBe('Action required: me/app#7 is blocked')
+  const second = hear([make(7, { description: 'c' })], first.heard)
+  expect(second.said).toBe('Action required: me/app#7 is blocked')
+})
+
+it('an older alert that moves up into the page is not news', () => {
+  const first = hear([make(7)], null)
+  expect(hear([make(7), make(3)], first.heard).said).toBeNull()
+  expect(hear([make(8), make(7)], first.heard).said).toBe('Action required: me/app#8 is blocked')
 })
