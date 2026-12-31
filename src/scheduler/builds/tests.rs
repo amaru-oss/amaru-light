@@ -100,6 +100,7 @@ async fn a_build_that_passes_the_second_time_ends_its_ticket() {
     newest(&fake, build(1, 2, BuildResult::Passed));
     settle(&scheduler).await;
     assert_eq!(state(&fake), State::Done);
+    assert_eq!(fake.work().merged, 0, "no pull request");
     assert!(opened(&fake).is_empty() && fake.prompts().is_empty());
 
     // It breaks again before a poll of the builds saw that it passed.
@@ -163,6 +164,7 @@ async fn an_issue_says_why_amaru_cannot_fix_a_build() {
     newest(&fake, build(1, 2, BuildResult::Failed));
     settle(&scheduler).await;
     assert_eq!(state(&fake), State::Done);
+    assert_eq!(fake.work().merged, 0, "no pull request");
     let number = opened(&fake)[0];
     let issue = fake.forge.lookup(number);
     assert!(issue.body.contains("Amaru could not fix this build"));

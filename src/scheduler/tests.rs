@@ -225,6 +225,8 @@ async fn merging_the_pull_request_closes_the_issue_and_finishes_the_ticket() {
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Done)]);
     assert!(!worktree.exists());
+    let work = fake.work();
+    assert_eq!((work.merged, work.unattended), (1, 1));
 }
 
 #[tokio::test]
@@ -237,6 +239,8 @@ async fn closing_the_issue_of_an_unmerged_pull_request_cancels() {
     fake.forge.update_issue(1, |i| i.open = false);
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Cancelled)]);
+    let work = fake.work();
+    assert_eq!((work.cancelled.len(), work.merged), (1, 0));
 }
 
 #[tokio::test]

@@ -16,9 +16,12 @@ async fn ticket(fake: &Fake, number: u64, states: &[State], usd: Option<f64>) ->
     let store = &fake.svc.store;
     let mut ticket = fake.claim(number).await;
     for &to in states {
-        let from = ticket.state;
-        ticket.state = to;
-        let payload = json!({ "from": from, "to": to, "reason": "it asks" });
+        let from = std::mem::replace(&mut ticket.state, to);
+        let mut payload = json!({ "from": from, "to": to, "reason": "it asks" });
+        if to == State::Done {
+            // As `lifecycle::finish` writes a merge.
+            payload = json!({ "to": to });
+        }
         store
             .save_with_event(&mut ticket, None, "STATE", &payload)
             .unwrap();
@@ -60,6 +63,25 @@ async fn tells_what_was_finished_and_what_it_cost() {
     assert_eq!(body["costly"][0]["reference"], "me/app#2");
     let url = body["costly"][0]["url"].as_str().unwrap();
     assert!(url.ends_with("/me/app/issues/2"), "{url}");
+}
+
+/// The actions of a person, with the events that they really write.
+#[tokio::test]
+async fn counts_what_a_person_cancels_and_publishes() {
+    let fake = Fake::new("").await;
+    let store = &fake.svc.store;
+    let given_up = ticket(&fake, 1, &[State::Blocked], Some(3.0)).await;
+    crate::actions::cancel(&fake.svc, given_up).await.unwrap();
+    let id = ticket(&fake, 2, &[State::Implementing, State::Blocked], None).await;
+    let mut published = store.get(id).unwrap().unwrap();
+    published.blocked_from = Some(State::Implementing);
+    crate::actions::save_published(&fake.svc, &mut published, None, "web").unwrap();
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, body) = call(&app, get(&format!("/api/insights?{}", now()))).await;
+    assert_eq!(body["cancelled"], json!([given_up]));
+    assert_eq!(body["cost"]["cancelled_usd"], 3.0);
+    assert_eq!(body["blocked"], 2);
+    assert_eq!(body["answers_secs"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]

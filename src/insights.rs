@@ -70,7 +70,8 @@ pub struct Work {
     pub pull_request_secs: Vec<i64>,
     /// From the start of each merged ticket to its merge.
     pub merged_secs: Vec<i64>,
-    /// Merged tickets whose checks passed at the first try.
+    /// Merged tickets whose checks passed before their pull request without a
+    /// failure, of those whose checks nobody skipped.
     pub checks_first_time: Passed,
     pub time_secs: Spent,
 }
@@ -80,6 +81,8 @@ pub struct Work {
 struct Step<'a> {
     at: DateTime<Utc>,
     state: State,
+    /// Whether the ticket was in another state before.
+    entered: bool,
     moved: &'a Move,
 }
 
@@ -88,16 +91,21 @@ fn time(text: &str) -> Option<DateTime<Utc>> {
     Some(at.with_timezone(&Utc))
 }
 
+fn named(state: Option<&String>) -> Option<State> {
+    State::parse(state?)
+}
+
 /// The state after `moved`. Some events leave out where a ticket goes: after
-/// guidance or feedback it leaves the review, and unblocked it goes on from
-/// the state that it stopped in.
+/// guidance or feedback it leaves the review, unblocked it goes on from the
+/// state that it stopped in, and published it runs the checks.
 fn after(moved: &Move, state: State, stopped: State) -> State {
-    let named = |text: &Option<String>| text.as_deref().and_then(State::parse);
-    if let Some(to) = named(&moved.to) {
+    if let Some(to) = named(moved.to.as_ref()) {
         return to;
     }
-    match (moved.kind.as_str(), named(&moved.from)) {
+    match (moved.kind.as_str(), named(moved.from.as_ref())) {
         ("UNBLOCKED", _) => stopped,
+        ("PUBLISH", _) => State::Checking,
+        ("CANCELLED", _) => State::Cancelled,
         ("STATE", Some(State::AwaitingReview)) => State::AddressingReview,
         ("STATE", Some(State::Waiting)) => State::Queued,
         _ => state,
@@ -111,10 +119,16 @@ fn steps(history: &History) -> Vec<Step<'_>> {
         let Some(at) = time(&moved.at) else { continue };
         let next = after(moved, state, stopped);
         if next == State::Blocked && state != State::Blocked {
-            stopped = state;
+            stopped = named(moved.from.as_ref()).unwrap_or(state);
         }
+        let entered = next != state;
         state = next;
-        steps.push(Step { at, state, moved });
+        steps.push(Step {
+            at,
+            state,
+            entered,
+            moved,
+        });
     }
     steps
 }
@@ -146,9 +160,10 @@ impl Work {
             if ended(&steps, State::Cancelled, period).is_some() {
                 work.cancelled.push(history.ticket.id);
             }
-            // An analysis or a review ends without a pull request of its own.
+            // An analysis or a review has no pull request of its own.
             let own = matches!(history.ticket.goal(), Goal::Implement | Goal::Backport);
-            if let Some(end) = ended(&steps, State::Done, period).filter(|_| own) {
+            let done = ended(&steps, State::Done, period).filter(|_| own);
+            if let Some(end) = done.filter(|&end| is_merge(steps[end].moved)) {
                 work.add_merged(history, &steps[..=end]);
             }
         }
@@ -173,11 +188,21 @@ impl Work {
                     }
                 }
             } else if let Some(since) = since.take()
-                && step.moved.kind == "UNBLOCKED"
+                && matches!(step.moved.kind.as_str(), "UNBLOCKED" | "PUBLISH")
                 && period.has(step.at)
             {
                 self.answers_secs.push(secs(since, step.at));
             }
+        }
+    }
+
+    /// Count how the checks went until the first review of a merged ticket.
+    fn add_checks(&mut self, steps: &[Step<'_>]) {
+        let review = steps.iter().position(|s| s.state == State::AwaitingReview);
+        let steps = &steps[..review.unwrap_or(steps.len())];
+        if steps.iter().any(|s| s.state == State::Checking) && !has(steps, "SKIP_CHECKS") {
+            self.checks_first_time.of += 1;
+            self.checks_first_time.passed += usize::from(!has(steps, "CHECK_FAILED"));
         }
     }
 
@@ -189,17 +214,14 @@ impl Work {
         self.merged += 1;
         self.merged_secs.push(secs(start, end.at));
         let first = |state| steps.iter().find(|s| s.state == state);
-        let has = |kind| steps.iter().any(|s| s.moved.kind == kind);
         if let Some(open) = first(State::AwaitingReview) {
             self.pull_request_secs.push(secs(start, open.at));
         }
-        if first(State::Blocked).is_none() && !has("GUIDANCE") && !has("RETRIED") {
+        let helped = ["GUIDANCE", "RETRIED", "SKIP_CHECKS"];
+        if first(State::Blocked).is_none() && !helped.iter().any(|k| has(steps, k)) {
             self.unattended += 1;
         }
-        if first(State::Checking).is_some() {
-            self.checks_first_time.of += 1;
-            self.checks_first_time.passed += usize::from(!has("CHECK_FAILED"));
-        }
+        self.add_checks(steps);
         let (mut state, mut since) = (State::Queued, start);
         for step in steps {
             self.time_secs.add(state, secs(since, step.at));
@@ -208,11 +230,22 @@ impl Work {
     }
 }
 
-/// The last step into `state` within `period`.
+fn has(steps: &[Step<'_>], kind: &str) -> bool {
+    steps.iter().any(|s| s.moved.kind == kind)
+}
+
+/// Whether a ticket is done because its pull request was merged. A workflow
+/// that ends without a merge says where it came from (`lifecycle::finish`
+/// does not): a failed build that passes again, or that only got an issue.
+const fn is_merge(done: &Move) -> bool {
+    done.from.is_none()
+}
+
+/// When the ticket last came to `state` within `period`.
 fn ended(steps: &[Step<'_>], state: State, period: Period) -> Option<usize> {
     steps
         .iter()
-        .rposition(|s| s.state == state && s.moved.kind == "STATE" && period.has(s.at))
+        .rposition(|s| s.state == state && s.entered && period.has(s.at))
 }
 
 /// The first line of why a ticket stopped.
@@ -314,6 +347,63 @@ mod tests {
         ])]);
         assert_eq!((work.cancelled.as_slice(), work.merged), (&[1][..], 0));
         assert!(work.answers_secs.is_empty());
+    }
+
+    #[test]
+    fn a_ticket_done_without_a_merge_is_not_merged() {
+        // A failed build that passes again.
+        let work = count(&[history(&[
+            (5, "STATE", "QUEUED", "CHECKING"),
+            (10, "STATE", "CHECKING", "DONE"),
+        ])]);
+        assert_eq!((work.merged, work.unattended), (0, 0));
+        assert!(work.merged_secs.is_empty());
+    }
+
+    #[test]
+    fn publishing_a_stopped_ticket_answers_it() {
+        let work = count(&[history(&[
+            (10, "STATE", "IMPLEMENTING", "BLOCKED"),
+            (30, "PUBLISH", "IMPLEMENTING", ""),
+            (45, "STATE", "CHECKING", "AWAITING_REVIEW"),
+            (50, "STATE", "", "DONE"),
+        ])]);
+        assert_eq!(work.answers_secs, [20 * 60]);
+        assert_eq!(work.time_secs.checks, 15 * 60);
+        assert_eq!(work.time_secs.person, 25 * 60);
+        assert_eq!(work.unattended, 0);
+    }
+
+    #[test]
+    fn counts_a_cancelled_ticket_once() {
+        // The operator cancels it, then its job stops.
+        let work = count(&[history(&[
+            (10, "CANCELLED", "", ""),
+            (11, "STATE", "IMPLEMENTING", "CANCELLED"),
+        ])]);
+        assert_eq!(work.cancelled, [1]);
+    }
+
+    #[test]
+    fn the_first_try_of_the_checks_ends_with_the_first_review() {
+        let later = history(&[
+            (5, "STATE", "QUEUED", "CHECKING"),
+            (10, "STATE", "CHECKING", "AWAITING_REVIEW"),
+            (20, "STATE", "ADDRESSING_REVIEW", "CHECKING"),
+            (21, "CHECK_FAILED", "", ""),
+            (30, "STATE", "CHECKING", "AWAITING_REVIEW"),
+            (40, "STATE", "", "DONE"),
+        ]);
+        let skipped = history(&[
+            (5, "STATE", "QUEUED", "CHECKING"),
+            (6, "SKIP_CHECKS", "", ""),
+            (10, "STATE", "CHECKING", "AWAITING_REVIEW"),
+            (40, "STATE", "", "DONE"),
+        ]);
+        let work = count(&[later, skipped]);
+        assert_eq!(work.checks_first_time, Passed { passed: 1, of: 1 });
+        // A person who skips the checks helped.
+        assert_eq!((work.merged, work.unattended), (2, 1));
     }
 
     #[test]

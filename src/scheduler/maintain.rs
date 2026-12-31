@@ -3,7 +3,7 @@
 use super::{Scheduler, has_label, lock, log};
 use crate::{
     changes::Notice,
-    db::CommentCursor,
+    db::{CommentCursor, Note},
     forge::IssueComment,
     lifecycle::{
         BLOCKED_LABEL, ReviewEnd, Services, drop_integration, drop_unused_integration, end_review,
@@ -16,6 +16,17 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+
+/// Save a ticket whose issue was closed without a merge as cancelled.
+fn cancel_closed(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    let from = std::mem::replace(&mut ticket.state, State::Cancelled);
+    log(&format!("{} was closed; cancelled", ticket.reference()));
+    let to = serde_json::json!({ "from": from, "to": State::Cancelled, "why": "closed" });
+    svc.store
+        .save_with(ticket, Some(&Note::of("STATE", &to)), |t| {
+            end_review(svc, t, ReviewEnd::Closed)
+        })
+}
 
 impl Scheduler {
     /// Keep an unfinished ticket in step with its issue or pull request.
@@ -325,12 +336,8 @@ impl Scheduler {
             ));
             return Ok(());
         }
-        ticket.state = State::Cancelled;
-        log(&format!("{} was closed; cancelled", ticket.reference()));
         let svc = self.svc();
-        svc.store.save_with(&mut ticket, None, |t| {
-            end_review(&svc, t, ReviewEnd::Closed)
-        })?;
+        cancel_closed(&svc, &mut ticket)?;
         // Saved first, so the delete below never holds a stale copy. A pull
         // request closed with the issue is no longer a base GitHub would
         // close; an open one keeps its integration branch.
