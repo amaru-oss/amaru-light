@@ -336,8 +336,13 @@ mod tests {
 
     #[test]
     fn reads_a_usage_limit_with_its_exact_reset() {
-        let text = r#"{"type":"result","subtype":"success","is_error":true,"session_id":"s2","result":"You've hit your weekly limit · resets 8:40pm (UTC)"}"#;
-        let result = failed(&[text]);
+        // Two hours ahead: just after the reset, its time of day is read as
+        // unknown, and a fixed time made the test fail for ten minutes a day.
+        let reset = (chrono::Utc::now() + chrono::Duration::hours(2)).format("%-I:%M%P");
+        let text = format!(
+            r#"{{"type":"result","subtype":"success","is_error":true,"session_id":"s2","result":"You've hit your weekly limit · resets {reset} (UTC)"}}"#
+        );
+        let result = failed(&[&text]);
         let limit = result.limited().unwrap();
         assert!(limit.message.starts_with("You've hit your weekly limit"));
         assert!(limit.resets_at.is_some());
@@ -349,11 +354,11 @@ mod tests {
                 r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","resetsAt":{at}}}}}"#
             )
         };
-        let result = failed(&[&event("rejected"), text]);
+        let result = failed(&[&event("rejected"), &text]);
         let resets_at = result.limited().unwrap().resets_at.unwrap();
         assert_eq!(resets_at.timestamp(), at);
         // A warning is about usage that is left.
-        let result = failed(&[&event("allowed_warning"), text]);
+        let result = failed(&[&event("allowed_warning"), &text]);
         let resets_at = result.limited().unwrap().resets_at.unwrap();
         assert_ne!(resets_at.timestamp(), at);
     }
