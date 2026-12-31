@@ -232,6 +232,41 @@ fn claim_takes_one_adoption_mode() {
     }
 }
 
+/// The process that runs a plugin loads one on every platform: on macOS it runs
+/// without the memory limit of the process, which macOS refuses.
+#[test]
+fn the_process_of_a_plugin_loads_one() {
+    use amaru_plugin::{
+        protocol::{Order, Said},
+        stand_in::{Act, file},
+    };
+    use std::io::{BufRead, Write};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_amaru"))
+        .arg("plugin-host")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let plugin = file("{}", Act::Complete("{}")).unwrap();
+    let order = Order {
+        size: plugin.len(),
+        input: None,
+    };
+    let mut to = child.stdin.take().unwrap();
+    let mut line = serde_json::to_vec(&order).unwrap();
+    line.push(b'\n');
+    // A process that stopped already does not read it.
+    let _ = to.write_all(&line).and_then(|()| to.write_all(&plugin));
+    let mut heard = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut heard)
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let said: Said = serde_json::from_str(&heard).unwrap_or_else(|e| panic!("{e}: {heard:?}"));
+    assert_eq!(said, Said::Ready);
+}
+
 /// The process that runs a plugin may not take more than 1 GB, also while it
 /// compiles the file.
 #[cfg(target_os = "linux")]

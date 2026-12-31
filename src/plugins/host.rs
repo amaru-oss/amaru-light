@@ -108,8 +108,23 @@ struct Process {
 /// What the process said instead of an answer that makes sense.
 const NONSENSE: &str = "the process of the plugin stopped";
 
+/// Say once in the daemon log that plugins run here without the memory limit
+/// of their process: macOS refuses every one (`amaru_plugin::sandbox`).
+#[cfg(target_os = "macos")]
+fn tell_unlimited() {
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    TOLD.call_once(|| {
+        amaru_support::log(
+            "plugins run without the 1 GB memory limit of their process: macOS refuses it; \
+             their own memory is still capped at 128 MB and their time is bounded",
+        );
+    });
+}
+
 impl Process {
     async fn start(program: &std::path::Path) -> Result<Self> {
+        #[cfg(target_os = "macos")]
+        tell_unlimited();
         let program = program.to_str().context("the program has no UTF-8 path")?;
         let mut child = process::spawn_bare(program, &[ARGUMENT]).await?;
         let to = child.stdin.take().context("the process has no stdin")?;

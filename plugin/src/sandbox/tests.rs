@@ -139,3 +139,17 @@ fn refuses_a_file_that_is_no_plugin() {
     let wasi = wat::parse_str(import).unwrap();
     assert!(broke(&talk(&wasi, None, &[])).contains("wasi:cli/exit"));
 }
+
+/// What stops the process before it reads the plugin reaches the daemon, which
+/// does not read the standard error.
+#[test]
+fn a_failure_before_the_plugin_is_said() {
+    let out = Out::default();
+    let error =
+        anyhow!("EINVAL: Invalid argument").context("cannot limit the memory of the process");
+    refuse(out.clone(), &error).unwrap();
+    let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+    let said: Said = serde_json::from_str(text.trim_end()).unwrap();
+    let why = "cannot limit the memory of the process: EINVAL: Invalid argument";
+    assert_eq!(said, Said::Broke(why.into()));
+}

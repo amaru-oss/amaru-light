@@ -7,6 +7,7 @@
 
 use crate::protocol::{Answer, Ended, Fetch, Input, Order, Said};
 use anyhow::{Context, Result, anyhow, ensure};
+#[cfg(not(target_os = "macos"))]
 use nix::sys::resource::{Resource, setrlimit};
 use std::{
     fs::File,
@@ -41,7 +42,9 @@ const MAX_PARTS: usize = 100;
 const LIFE: u32 = 15 * 60;
 
 /// The most memory the whole process may take. Compiling a file takes much more
-/// than running it, and depends on what is in it.
+/// than running it, and depends on what is in it. On macOS there is none: see
+/// [`limit_memory`].
+#[cfg(not(target_os = "macos"))]
 const MAX_PROCESS: u64 = 1024 * 1024 * 1024;
 
 /// Counts what a plugin takes; one that wants too much stops.
@@ -239,10 +242,46 @@ fn told(outcome: types::Outcome) -> Ended {
     }
 }
 
-fn limited_run() -> Result<()> {
+/// Limit the memory of the whole process to [`MAX_PROCESS`]. A failure stops
+/// the process: the limit is part of the sandbox.
+#[cfg(not(target_os = "macos"))]
+fn limit_memory() -> Result<()> {
     setrlimit(Resource::RLIMIT_DATA, MAX_PROCESS, MAX_PROCESS)
-        .context("cannot limit the memory of the process")?;
-    let stdin = File::open("/dev/stdin").context("cannot read the plugin")?;
+        .context("cannot limit the memory of the process")
+}
+
+/// On macOS the process runs without a memory limit of its own, by decision:
+/// macOS refuses with `EINVAL` every lower `RLIMIT_DATA` or `RLIMIT_AS`,
+/// whatever the value, so no resource limit bounds memory there. The plugin's
+/// memories and tables are still capped by [`Limits`], its time by `LIFE` and
+/// the daemon's timeout, and its file by the daemon. Only compiling the file
+/// is unbounded. The daemon says so in its log.
+#[cfg(target_os = "macos")]
+const fn limit_memory() -> Result<()> {
+    Ok(())
+}
+
+/// Tell the daemon why the plugin cannot run before the conversation starts:
+/// what goes to the standard error never reaches it.
+fn refuse(to: impl Write, error: &anyhow::Error) -> Result<()> {
+    let mut daemon = Daemon {
+        from: std::io::empty(),
+        to,
+    };
+    daemon.say(&Said::Broke(format!("{error:#}")))
+}
+
+fn limited_run() -> Result<()> {
+    let ready =
+        limit_memory().and_then(|()| File::open("/dev/stdin").context("cannot read the plugin"));
+    let stdin = match ready {
+        Ok(stdin) => stdin,
+        Err(e) => {
+            // The daemon reads this after the order it wrote.
+            let _ = refuse(std::io::stdout(), &e);
+            return Err(e);
+        }
+    };
     run(Daemon {
         from: BufReader::new(stdin),
         to: std::io::stdout(),
