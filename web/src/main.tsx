@@ -6,7 +6,8 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/toast'
-import { ApiError } from '@/lib/api/client'
+import { ApiError, setToken } from '@/lib/api/client'
+import { takeLinkToken } from '@/lib/link-token'
 import { ThemeProvider } from '@/lib/theme'
 import { routeTree } from './routeTree.gen'
 
@@ -14,6 +15,9 @@ import { routeTree } from './routeTree.gen'
 // the nonce it put in the page; the dialogs' scroll lock adds one.
 const nonce = document.querySelector<HTMLMetaElement>('meta[name="csp-nonce"]')?.content
 if (nonce && !nonce.startsWith('__')) setNonce(nonce)
+
+// A link such as #/tickets/7?token=... signs in. Before the router reads it.
+takeLinkToken(setToken)
 
 // After the daemon is upgraded, an open page asks for code files the new
 // build no longer has: load the page again to get the new ones.
