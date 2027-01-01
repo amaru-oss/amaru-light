@@ -958,6 +958,28 @@ async fn an_issue_runs_a_workflow_without_a_pull_request_once() {
     assert_eq!(open.state, State::AwaitingReview);
 }
 
+/// An analysis keeps its claim, as nothing closes the issue: once a person
+/// maps the issue to a workflow that implements it, this installation still
+/// starts it, under its own claim.
+#[tokio::test]
+async fn an_analysed_issue_is_implemented_under_its_own_kept_claim() {
+    let fake = Fake::with_project("", SHARED).await;
+    map_workflow(&fake, crate::workflow::builtin::ANALYSIS_ID);
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    for _ in 0..3 {
+        Box::pin(settle(&scheduler)).await;
+    }
+    assert_eq!(states(&fake), [(1, State::Done)]);
+    let key = ("me/app".to_owned(), "github-1".to_owned());
+    assert!(fake.forge.state().claims.contains_key(&key), "kept");
+    default_workflow(&fake);
+    Box::pin(settle(&scheduler)).await;
+    let open = open(&fake, 1).unwrap();
+    assert_eq!(open.state, State::AwaitingReview, "{:?}", open.reason);
+    assert_eq!(open.claim.as_deref(), Some("github-1"));
+}
+
 #[tokio::test]
 async fn tests_for_another_repository_outlive_its_closed_item() {
     let fake = Fake::with_project("", "tickets_from: org/lib\n").await;

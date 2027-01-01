@@ -376,9 +376,13 @@ pub(super) enum Claims {
 }
 
 impl Claims {
-    /// Whether some installation holds `issue`. This installation's own
+    /// Whether another installation holds `issue`. This installation's own
     /// claims are those of its unfinished tickets, which the intake skips
-    /// before it asks, and of finished ones it keeps skipping.
+    /// before it asks, and those its DONE tickets keep for an issue that
+    /// stays open, such as an analysed one: that issue may start again here,
+    /// as when a person has it implemented next, and its job finds the claim
+    /// its own. Telling those apart costs two GitHub calls, only for a listed
+    /// issue that a DONE ticket here worked on.
     async fn held(
         &mut self,
         svc: &Services,
@@ -398,9 +402,16 @@ impl Claims {
             };
         }
         let name = crate::forge::claim::name(&project.provider().issue(issue.number));
-        match self {
-            Self::Listed(names) => Ok(names.contains(&name)),
+        let listed = match self {
+            Self::Listed(names) => names.contains(&name),
             Self::Unread | Self::Failed => anyhow::bail!("the claims could not be listed"),
+        };
+        let kind = project.provider().kind();
+        if !listed || !svc.store.was_done(&project.repo, &kind, issue.number)? {
+            return Ok(listed);
         }
+        let me = svc.store.installation_id()?;
+        let held = svc.forge.claim(&project.repo, &name).await?;
+        Ok(held.is_none_or(|claim| claim.installation != me))
     }
 }
