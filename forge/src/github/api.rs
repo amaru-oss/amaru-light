@@ -44,6 +44,8 @@ pub struct Request {
     /// The `ETag` of the answer already held: GitHub then says when it still
     /// holds, which does not count against the rate limit.
     pub etag: Option<String>,
+    /// The answer is plain text rather than JSON, and may have colours in it.
+    pub plain: bool,
 }
 
 impl Request {
@@ -54,11 +56,20 @@ impl Request {
             fields: Vec::new(),
             cached: false,
             etag: None,
+            plain: false,
         }
     }
 
     pub fn get(path: impl Into<String>) -> Self {
         Self::new(Method::Get, path)
+    }
+
+    /// Read something that is plain text, such as the log of a CI job.
+    pub fn text(path: impl Into<String>) -> Self {
+        Self {
+            plain: true,
+            ..Self::get(path)
+        }
     }
 
     pub fn post(path: impl Into<String>) -> Self {
@@ -99,7 +110,8 @@ impl Request {
 pub enum Answer {
     /// The answer with the request's `ETag` still holds.
     NotModified,
-    /// The body is JSON, or empty when GitHub has nothing to say.
+    /// The body is JSON, or empty when GitHub has nothing to say. For a
+    /// [`Request::text`] it is that text.
     Fresh { etag: Option<String>, body: String },
 }
 
@@ -211,12 +223,20 @@ fn input(request: &Request) -> Option<String> {
     Some(Value::Object(body).to_string())
 }
 
+/// Has `gh` 2.97 and newer print plain text with terminal escape sequences in it,
+/// which they refuse otherwise. Older ones print it, and do not know the flag.
+const ALLOW_ESCAPES: &str = "--allow-escape-sequences";
+const UNKNOWN_ESCAPES: &str = "unknown flag: --allow-escape-sequences";
+
 /// The arguments of `gh` for one request, whose [`input`] is its body if
 /// `piped`.
 fn args(request: &Request, piped: bool) -> Vec<String> {
     let mut args = vec!["api".to_owned()];
     if request.cached {
         args.push("--include".into());
+    }
+    if request.plain {
+        args.push(ALLOW_ESCAPES.into());
     }
     // `gh` takes a request with fields for a POST unless told otherwise.
     if request.method != Method::Get || !request.fields.is_empty() {
@@ -337,7 +357,7 @@ fn answer(request: &Request, output: &process::Output, stdout: String) -> Result
 impl GitHubApi for GhCli {
     async fn send(&self, request: &Request) -> Result<Answer> {
         let stdin = input(request);
-        let spec = process::Spec {
+        let mut spec = process::Spec {
             program: self.program.clone(),
             args: args(request, stdin.is_some()),
             stdin,
@@ -346,14 +366,25 @@ impl GitHubApi for GhCli {
             timeout: self.timeout,
             ..process::Spec::default()
         };
-        let mut stdout = String::new();
-        let output = process::run(&spec, None, &mut |line| {
-            stdout.push_str(line);
-            stdout.push('\n');
-        })
-        .await?;
+        let (mut output, mut stdout) = run(&spec).await?;
+        // An older `gh` stops at the flag, before it sends anything.
+        if request.plain && !output.success() && output.stderr.contains(UNKNOWN_ESCAPES) {
+            spec.args.retain(|arg| arg != ALLOW_ESCAPES);
+            (output, stdout) = run(&spec).await?;
+        }
         answer(request, &output, stdout)
     }
+}
+
+/// What `gh` did, and what it printed.
+async fn run(spec: &process::Spec) -> Result<(process::Output, String)> {
+    let mut stdout = String::new();
+    let output = process::run(spec, None, &mut |line| {
+        stdout.push_str(line);
+        stdout.push('\n');
+    })
+    .await?;
+    Ok((output, stdout))
 }
 
 #[cfg(test)]

@@ -404,8 +404,8 @@ pub struct Build {
 pub struct FailedJob {
     pub name: String,
     pub url: String,
-    /// What it printed, as the forge keeps it.
-    pub log: String,
+    /// What it printed, as the forge keeps it, or why that cannot be read.
+    pub log: Result<String, String>,
 }
 
 /// The emoji the daemon puts on feedback it picks up.
@@ -757,7 +757,8 @@ pub trait Forge: Send + Sync {
         anyhow::bail!("this forge cannot read CI run {run} of {repo}")
     }
     /// The first `limit` failed jobs of the latest attempt of a CI run, with
-    /// their logs. One request more for each.
+    /// their logs. One request more for each. A log that cannot be read is no
+    /// error: the job says so.
     async fn failed_jobs(&self, repo: &str, run: u64, _limit: usize) -> Result<Vec<FailedJob>> {
         anyhow::bail!("this forge cannot read the jobs of CI run {run} of {repo}")
     }

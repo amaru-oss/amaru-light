@@ -352,8 +352,8 @@ pub struct ForgeState {
     pub build_reads: usize,
     /// What `failed_jobs` gives for any run.
     pub failed_jobs: Vec<FailedJob>,
-    /// An error that `failed_jobs` gives instead.
-    pub logs_outage: Option<&'static str>,
+    /// An error that `builds` gives instead.
+    pub builds_outage: Option<&'static str>,
     /// Issues opened by the daemon, by number.
     pub issues_opened: Vec<u64>,
     /// The CI runs whose failed jobs were started again, in order.
@@ -1204,6 +1204,9 @@ impl Forge for FakeForge {
     async fn builds(&self, _: &str, _: &str) -> Result<Vec<Build>> {
         let mut state = self.state();
         state.build_reads += 1;
+        if let Some(why) = state.builds_outage {
+            bail!(why);
+        }
         Ok(state.builds.clone())
     }
     async fn build(&self, _: &str, run: u64) -> Result<Option<Build>> {
@@ -1218,9 +1221,6 @@ impl Forge for FakeForge {
     }
     async fn failed_jobs(&self, _: &str, _: u64, limit: usize) -> Result<Vec<FailedJob>> {
         let state = self.state();
-        if let Some(why) = state.logs_outage {
-            bail!(why);
-        }
         Ok(state.failed_jobs.iter().take(limit).cloned().collect())
     }
     async fn open_issue(&self, repo: &str, text: (&str, &str), mark: &str) -> Result<u64> {

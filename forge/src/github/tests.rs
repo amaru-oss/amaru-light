@@ -1253,7 +1253,7 @@ body=$(case "$*" in
     {"id":2,"name":"test","conclusion":"failure","html_url":"j2"},
     {"id":3,"name":"old","conclusion":"failure","html_url":"j3"},
     {"id":4,"name":"more","conclusion":"failure","html_url":"j4"}]}' ;;
-  (*jobs/2/logs) printf '{not json\nerror: x' ;;
+  (*jobs/2/logs) printf '{not json\n\033[31merror\033[0m: x' ;;
   (user | *" user") echo '{"login":"bot"}' ;;
   (*creator=bot*) echo '[{"number":5,"title":"It fails","state":"open","pull_request":{}},
     {"number":6,"title":"It fails","state":"open","body":"why <!-- 1 -->"}]' ;;
@@ -1288,21 +1288,50 @@ async fn finds_the_newest_build_of_each_workflow() {
     assert_eq!(cancelled, None);
 }
 
-#[tokio::test]
-async fn reads_the_logs_of_failed_jobs() {
+/// From 2.97 on, `gh` prints escape sequences only when told to.
+const NEW_GH: &str = r#"case "$*" in
+  *--allow-escape-sequences*) ;;
+  *jobs/2/logs) echo 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' >&2; exit 1 ;;
+esac
+"#;
+
+/// Before that it does not know the flag.
+const OLD_GH: &str = r#"case "$*" in
+  *--allow-escape-sequences*) echo 'unknown flag: --allow-escape-sequences' >&2; exit 1 ;;
+esac
+"#;
+
+/// The server of the logs fails.
+const NO_LOGS: &str = r#"case "$*" in
+  *jobs/2/logs) echo 'gh: HTTP 502' >&2; exit 1 ;;
+esac
+"#;
+
+/// The logs of the first two failed jobs, as read by a `gh` that `does` this first.
+async fn logs(does: &str) -> Vec<Result<String, String>> {
     let dir = tempfile::tempdir().unwrap();
-    let github = scripted(dir.path(), BUILDS);
+    let script = BUILDS.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{does}"), 1);
+    let github = scripted(dir.path(), &script);
     let jobs = github.failed_jobs("me/app", 12, 2).await.unwrap();
-    let job = |name: &str, url: &str, log: &str| FailedJob {
-        name: name.into(),
-        url: url.into(),
-        log: log.into(),
-    };
-    let expected = [
-        job("test", "j2", "{not json\nerror: x\n"),
-        job("old", "j3", ""),
-    ];
-    assert_eq!(jobs, expected, "a log that is gone is empty");
+    let named: Vec<_> = jobs.iter().map(|j| (&*j.name, &*j.url)).collect();
+    assert_eq!(named, [("test", "j2"), ("old", "j3")]);
+    jobs.into_iter().map(|j| j.log).collect()
+}
+
+#[tokio::test]
+async fn reads_the_logs_of_failed_jobs_with_any_gh() {
+    let colours = "{not json\n\u{1b}[31merror\u{1b}[0m: x\n";
+    for gh in [NEW_GH, OLD_GH] {
+        let expected = [Ok(colours.to_owned()), Ok(String::new())];
+        assert_eq!(logs(gh).await, expected, "a log that is gone is empty");
+    }
+}
+
+#[tokio::test]
+async fn a_log_that_cannot_be_read_leaves_the_other_jobs() {
+    let logs = logs(NO_LOGS).await;
+    assert!(logs[0].as_ref().is_err_and(|e| e.contains("HTTP 502")));
+    assert_eq!(logs[1], Ok(String::new()));
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@ use super::{
 use crate::{
     db::NewBuild,
     forge::{Build, BuildResult, FailedJob, is_not_found},
-    process::tail,
+    process::{is_unreachable, tail},
     settings::ProjectSettings,
     ticket::{BuildData, State, Ticket},
 };
@@ -23,7 +23,7 @@ const JOBS: usize = 3;
 const LOG_BYTES: usize = 6000;
 
 /// What the agent is asked for, on top of the text about the build.
-pub(super) const TASK: &str = "This is a build that failed, not an issue that somebody wrote: the text below has the end of the logs of its failed jobs. Find the cause and fix it; do not skip, disable or weaken what fails. When the cause is not in this repository, such as a registry that is down, a secret that is missing or a runner without the label that a job asks for, change nothing, report \"blocked\" and say what a person has to do.";
+pub(super) const TASK: &str = "This is a build that failed, not an issue that somebody wrote: the text below has the end of the logs of its failed jobs. Find the cause and fix it; do not skip, disable or weaken what fails. When the cause is not in this repository, such as a registry that is down, a secret that is missing or a runner without the label that a job asks for, change nothing, report \"blocked\" and say what a person has to do. Where the log of a job could not be read, read it yourself, for example with `gh run view <run id> --log-failed`.";
 
 /// What the issue about a build asks for. Posted on GitHub: in the indicative, as
 /// the prompt guard takes an instruction for an injection.
@@ -32,8 +32,7 @@ const WANTED: &str = "A fix changes the cause, and does not skip or weaken what 
 /// The ticket for a failed build of `project`.
 pub(crate) async fn describe(svc: &Services, project: &ProjectSettings, build: Build) -> NewBuild {
     let branch = &project.base_branch;
-    let jobs = svc.forge.failed_jobs(&project.repo, build.id, JOBS).await;
-    let jobs = jobs.unwrap_or_else(|e| no_logs(project, &build, &e));
+    let jobs = failed_jobs(svc, project, &build).await;
     NewBuild {
         repo: project.repo.clone(),
         run: build.id,
@@ -51,11 +50,26 @@ pub(crate) async fn describe(svc: &Services, project: &ProjectSettings, build: B
     }
 }
 
-/// A ticket goes on without logs that cannot be read: its link still leads there.
-fn no_logs(project: &ProjectSettings, build: &Build, e: &anyhow::Error) -> Vec<FailedJob> {
+/// The failed jobs of `build`. What cannot be read never stops a ticket: the links
+/// still lead there, and the agent can follow them.
+async fn failed_jobs(svc: &Services, project: &ProjectSettings, build: &Build) -> Vec<FailedJob> {
     let (repo, name) = (&project.repo, &build.name);
-    crate::scheduler::log(&format!("{repo}: cannot read the logs of {name}: {e:#}"));
-    Vec::new()
+    let unread = |what: &str, why: &str| {
+        crate::scheduler::log(&format!("{repo}: cannot read {what} of {name}: {why}"));
+    };
+    let jobs = match svc.forge.failed_jobs(repo, build.id, JOBS).await {
+        Ok(jobs) => jobs,
+        Err(e) => {
+            unread("the failed jobs", &format!("{e:#}"));
+            return Vec::new();
+        }
+    };
+    for job in &jobs {
+        if let Err(why) = &job.log {
+            unread(&format!("the log of the job {}", job.name), why);
+        }
+    }
+    jobs
 }
 
 /// Whether the build of `ticket` passes after all, once that is known: its failed
@@ -88,29 +102,28 @@ async fn second_try(
         }
         BuildResult::Failed => {}
     }
-    renew(svc, project, ticket, build).await?;
+    let jobs = failed_jobs(svc, project, &build).await;
+    renew(ticket, build, &project.base_branch, &jobs);
     Ok(Some(false))
 }
 
-/// Give `ticket` the commit and the logs of its last failure. An error that may
-/// pass leaves it those it has: the next poll asks again.
-async fn renew(
-    svc: &Services,
-    project: &ProjectSettings,
-    ticket: &mut Ticket,
-    build: Build,
-) -> Result<()> {
-    let jobs = match svc.forge.failed_jobs(&ticket.repo, build.id, JOBS).await {
-        Err(e) if refused(&e) => no_logs(project, &build, &e),
-        read => read?,
-    };
-    ticket.body = body(&build, &project.base_branch, &jobs);
+/// Give `ticket` the commit and the logs of its last failure. When those cannot be
+/// read, the logs it has of the same commit are worth more than none.
+fn renew(ticket: &mut Ticket, build: Build, branch: &str, jobs: &[FailedJob]) {
+    let same = ticket.build().is_some_and(|b| b.commit == build.commit);
+    let unread = jobs.is_empty() || jobs.iter().any(|j| j.log.is_err());
+    if same && unread && ticket.body.contains("```text\n") {
+        ticket.body = ticket
+            .body
+            .replacen(&tries(1), &tries(build.run.attempt), 1);
+    } else {
+        ticket.body = body(&build, branch, jobs);
+    }
     if let Some(about) = ticket.build_mut() {
         about.moved |= about.commit != build.commit;
         about.commit = build.commit;
         about.url = build.url;
     }
-    Ok(())
 }
 
 /// The run that decides about `ticket`: the newest of its CI workflow, never one
@@ -159,8 +172,16 @@ pub(crate) async fn poll(svc: &Services, mut ticket: Ticket) -> Result<()> {
         .settings
         .project(&ticket.repo)
         .context("unknown project")?;
-    let Some(passed) = second_try(svc, project, &mut ticket).await? else {
-        return Ok(());
+    let passed = match second_try(svc, project, &mut ticket).await {
+        Ok(Some(passed)) => passed,
+        Ok(None) => return Ok(()),
+        // GitHub does not say how it went, and a person wants the work to go on.
+        Err(e) if !is_unreachable(&e) && guided(svc, &ticket)? => {
+            let item = ticket.reference();
+            crate::scheduler::log(&format!("{item}: goes on with the guidance, after: {e:#}"));
+            false
+        }
+        Err(e) => return Err(e),
     };
     // The run says which state follows. A step that no job marked as waiting
     // yet runs again, and finds the same.
@@ -168,6 +189,10 @@ pub(crate) async fn poll(svc: &Services, mut ticket: Ticket) -> Result<()> {
     ticket.reason = None;
     let state = ("STATE", json!({ "from": State::Waiting }));
     go_on(svc, &mut ticket, state, |t| end_retry(svc, t, passed))
+}
+
+fn guided(svc: &Services, ticket: &Ticket) -> Result<bool> {
+    Ok(!svc.store.pending_guidance(ticket.id)?.is_empty())
 }
 
 impl Job<'_> {
@@ -261,19 +286,27 @@ fn unfixed(why: &str) -> String {
     format!("Amaru could not fix this build:\n\n> {quoted}")
 }
 
-/// What failed, and where.
-fn body(build: &Build, branch: &str, jobs: &[FailedJob]) -> String {
-    let tries = match build.run.attempt {
+fn tries(attempt: u64) -> String {
+    match attempt {
         1 => "Its failed jobs did not run a second time.".to_owned(),
         n => format!("It failed in attempt {n} too."),
-    };
+    }
+}
+
+/// What failed, and where.
+fn body(build: &Build, branch: &str, jobs: &[FailedJob]) -> String {
+    let tries = tries(build.run.attempt);
     let mut text = format!(
         "The workflow **{}** fails on `{branch}`, at commit {}: {}\n\n{tries}\n",
         build.name, build.commit, build.url
     );
     for job in jobs {
         text.push_str(&format!("\n### [{}]({})\n", job.name, job.url));
-        let log = excerpt(&job.log);
+        let Ok(log) = &job.log else {
+            text.push_str("\nIts log could not be read.\n");
+            continue;
+        };
+        let log = excerpt(log);
         if !log.is_empty() {
             let fence = fence(&log);
             text.push_str(&format!("\n{fence}text\n{log}\n{fence}\n"));
@@ -370,7 +403,12 @@ mod tests {
             url: "the page".into(),
             created_at: String::new(),
         };
-        let text = body(&build, "main", &[]);
+        let job = FailedJob {
+            name: "test".into(),
+            url: "the job".into(),
+            log: Err("HTTP 502".into()),
+        };
+        let text = body(&build, "main", &[job]);
         for posted in [WANTED, &text, &unfixed("no runner has a GPU")] {
             crate::testing::assert_indicative(posted);
         }
