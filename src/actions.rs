@@ -108,6 +108,20 @@ fn check_adopt_supported(project: &ProjectSettings) -> Result<()> {
     Ok(())
 }
 
+/// A babysit refused because the daemon cannot push to the pull request's
+/// branch: it holds until the access or the pull request changes, so dispatch
+/// rules do not ask again at every poll.
+#[derive(Debug)]
+pub struct CannotPush(pub String);
+
+impl std::fmt::Display for CannotPush {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CannotPush {}
+
 /// Options for `claim` beyond the reference itself.
 #[derive(Default)]
 pub struct ClaimOpts<'a> {
@@ -487,11 +501,11 @@ async fn claim_pr(
     };
     let push_to = if mode == AdoptMode::Babysit {
         let Some(target) = push_target(svc, project, &pr).await? else {
-            bail!(
+            bail!(CannotPush(format!(
                 "{repo}#{pr_number} comes from {} and the daemon cannot push there; \
                  use takeover instead",
                 pr.head_repo
-            );
+            )));
         };
         target
     } else {

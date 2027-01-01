@@ -11,11 +11,11 @@
 use super::{Intake, Scheduler, lock, log, log_err};
 use crate::{
     actions::{self, ClaimOpts, Claimed},
-    db::dispatch::{DispatchRule, PullEvent},
+    db::dispatch::{DispatchRule, PullEvent, RuleAction},
     forge::Pull,
     lifecycle::Services,
     settings::ProjectSettings,
-    ticket::Kind,
+    ticket::{Goal, Kind},
 };
 use anyhow::Result;
 use serde_json::json;
@@ -47,15 +47,36 @@ impl Seen {
 /// What was seen of one project's open pull requests, by number.
 pub(super) type Snapshot = HashMap<u64, Seen>;
 
+/// How many polls in a row a claim that fails is tried again before the
+/// change is given up: an error of GitHub usually passes, a wrong setting
+/// does not.
+const MAX_TRIES: u32 = 3;
+
+/// A pull request at one head, and what a rule asked of it: the repository in
+/// lower case, the number, the head and the action.
+type Attempt = (String, u64, String, RuleAction);
+
 /// The watch of every project: what was seen, and what was tried.
 #[derive(Debug, Default)]
 pub(super) struct Watch {
     /// By repository, in lower case; none for a project not listed yet.
     seen: HashMap<String, Snapshot>,
-    /// The pull requests the rules tried to adopt, by repository (lower case),
-    /// number and head: a claim that failed, such as a babysit where the bot
-    /// cannot push, is not tried again until the head moves.
-    tried: HashSet<(String, u64, String)>,
+    /// The babysits refused because the bot cannot push to the pull request:
+    /// not asked again until its head moves. Another action, such as a
+    /// takeover, is still tried.
+    refused: HashSet<Attempt>,
+    /// The claims that failed otherwise, with how many times in a row.
+    failed: HashMap<Attempt, u32>,
+}
+
+impl Watch {
+    /// Forget what was tried on the pull requests of `repo` (lower case) that
+    /// are no longer open: `open` are the numbers of those that are.
+    fn keep_open(&mut self, repo: &str, open: &HashSet<u64>) {
+        let kept = |(r, number, ..): &Attempt| r != repo || open.contains(number);
+        self.refused.retain(kept);
+        self.failed.retain(|a, _| kept(a));
+    }
 }
 
 /// One event of a pull request, and the label it put on.
@@ -148,8 +169,29 @@ fn adopts(project: &ProjectSettings) -> bool {
 enum Acted {
     /// Handled, or nothing to do.
     Done,
-    /// A claim it needs waits for the next poll: this poll claimed enough.
-    Later,
+    /// To tell again at the next poll: this poll claimed enough, the claim
+    /// failed, or a review ticket holds the pull request for now.
+    Again,
+}
+
+/// Why a rule leaves a pull request.
+#[derive(Clone, Copy)]
+enum Taken {
+    /// The bot's own, for this reason.
+    Own(&'static str),
+    /// A ticket works on it: its own, or an issue's that opened or adopted it.
+    Claimed,
+    /// A ticket reviews it; once the review ends, the rule may adopt it.
+    Reviewed,
+}
+
+/// What became of a claim.
+#[derive(Clone, Copy)]
+enum Claim {
+    Made,
+    /// A babysit the bot cannot push for.
+    Refused,
+    Failed,
 }
 
 /// One project's turn in a poll: its enabled rules, and how many claims the
@@ -167,22 +209,38 @@ impl Turn<'_> {
         format!("{}#{number} ({})", self.project.repo, change.event.name())
     }
 
-    /// Why `pull` is not to be adopted: it is the bot's own, or it has a ticket
-    /// already, its own or an issue's that opened or adopted it.
-    fn taken(&self, pull: &Pull) -> Result<Option<&'static str>> {
+    /// Why `pull` is not to be adopted now, if it is not.
+    fn taken(&self, pull: &Pull) -> Result<Option<Taken>> {
         if let Some(why) = own(self.svc, self.project, pull) {
-            return Ok(Some(why));
+            return Ok(Some(Taken::Own(why)));
         }
         let (store, repo) = (&self.svc.store, &self.project.repo);
-        let ticket = store.open_ticket(repo, &Kind::PullRequest, pull.number)?;
-        let claimed = ticket.is_some() || store.pull_owner(repo, pull.number, 0)?.is_some();
-        Ok(claimed.then_some("it has a ticket"))
+        if let Some(ticket) = store.open_ticket(repo, &Kind::PullRequest, pull.number)? {
+            let reviews = ticket.goal() == Goal::Review;
+            return Ok(Some(if reviews {
+                Taken::Reviewed
+            } else {
+                Taken::Claimed
+            }));
+        }
+        let owner = store.pull_owner(repo, pull.number, 0)?;
+        Ok(owner.map(|_| Taken::Claimed))
     }
+}
+
+/// Record on ticket `id` the rule and the change that made it.
+fn record(svc: &Services, id: i64, rule: &DispatchRule, change: &Change) {
+    let mut why = json!({ "rule_id": rule.id, "event": change.event.name() });
+    if let Some(label) = &change.label {
+        why["label"] = json!(label);
+    }
+    let recorded = svc.store.event(id, "DISPATCHED", &why);
+    log_err(recorded, "cannot record why a dispatch rule adopted it");
 }
 
 /// Claim `pull` as `rule` says, as a person would, and record on the new
 /// ticket why it exists.
-async fn adopt(turn: &Turn<'_>, rule: &DispatchRule, pull: &Pull, change: &Change) {
+async fn adopt(turn: &Turn<'_>, rule: &DispatchRule, pull: &Pull, change: &Change) -> Claim {
     let what = turn.name(pull.number, change);
     let (svc, repo) = (turn.svc, &turn.project.repo);
     let url = svc.settings.daemon.github_url();
@@ -195,16 +253,33 @@ async fn adopt(turn: &Turn<'_>, rule: &DispatchRule, pull: &Pull, change: &Chang
         Ok(Claimed::Queued(ticket)) => {
             let how = rule.action.name();
             log(&format!("{what}: adopted by a dispatch rule ({how})"));
-            let mut why = json!({ "rule_id": rule.id, "event": change.event.name() });
-            if let Some(label) = &change.label {
-                why["label"] = json!(label);
-            }
-            let recorded = svc.store.event(ticket.id, "DISPATCHED", &why);
-            log_err(recorded, "cannot record why a dispatch rule adopted it");
+            record(svc, ticket.id, rule, change);
+            Claim::Made
         }
-        Ok(Claimed::Exists(_)) => {}
-        // Left to the person who set the rule: the log says why.
-        Err(e) => log(&format!("{what}: a dispatch rule cannot adopt it: {e:#}")),
+        Ok(Claimed::Exists(_)) => Claim::Made,
+        Err(e) => {
+            log(&format!("{what}: a dispatch rule cannot adopt it: {e:#}"));
+            if e.downcast_ref::<actions::CannotPush>().is_some() {
+                Claim::Refused
+            } else {
+                Claim::Failed
+            }
+        }
+    }
+}
+
+/// Leave a pull request that is `taken`, logging why when it opens: each push
+/// of the bot's to its own would say it again.
+fn leave(taken: Taken, change: &Change, what: &str) -> Acted {
+    match taken {
+        Taken::Own(why) => {
+            if change.event == PullEvent::Opened {
+                log(&format!("{what}: not adopted: {why}"));
+            }
+            Acted::Done
+        }
+        Taken::Claimed => Acted::Done,
+        Taken::Reviewed => Acted::Again,
     }
 }
 
@@ -255,14 +330,14 @@ impl Scheduler {
             }
         };
         let key = repo.to_lowercase();
+        let open: HashSet<u64> = pulls.iter().map(|p| p.number).collect();
         let before = lock(&self.watched).seen.get(&key).cloned();
         let seen = match before {
             None => pulls.iter().map(|p| (p.number, Seen::of(p))).collect(),
             Some(before) => self.dispatch_changes(turn, &before, pulls).await?,
         };
         let mut watch = lock(&self.watched);
-        let open = |(r, number, _): &(String, u64, String)| *r != key || seen.contains_key(number);
-        watch.tried.retain(open);
+        watch.keep_open(&key, &open);
         watch.seen.insert(key, seen);
         Ok(())
     }
@@ -282,7 +357,7 @@ impl Scheduler {
             let was = before.get(&pull.number);
             let mut now = Some(Seen::of(pull));
             for change in changes(was, pull) {
-                if let Acted::Later = self.act(turn, pull, &change).await? {
+                if let Acted::Again = self.act(turn, pull, &change).await? {
                     now = was.cloned();
                     break;
                 }
@@ -294,9 +369,7 @@ impl Scheduler {
         Ok(seen)
     }
 
-    /// Adopt `pull` if the first rule that takes `change` says to. One that
-    /// was tried at this head is not tried again: a claim that failed, such as
-    /// a babysit where the bot cannot push, waits for the next push.
+    /// Adopt `pull` if the first rule that takes `change` says to.
     async fn act(&self, turn: &mut Turn<'_>, pull: &Pull, change: &Change) -> Result<Acted> {
         let Some(rule) = rule_for(&turn.rules, pull, change) else {
             return Ok(Acted::Done);
@@ -306,25 +379,44 @@ impl Scheduler {
             log(&format!("{what}: a dispatch rule ignores it"));
             return Ok(Acted::Done);
         }
-        if let Some(why) = turn.taken(pull)? {
+        if let Some(taken) = turn.taken(pull)? {
+            return Ok(leave(taken, change, &what));
+        }
+        let key = turn.project.repo.to_lowercase();
+        let attempt = (key, pull.number, pull.head_sha.clone(), rule.action);
+        if lock(&self.watched).refused.contains(&attempt) {
+            let why = "the bot cannot push to it at this head";
             log(&format!("{what}: not adopted: {why}"));
             return Ok(Acted::Done);
         }
-        let tried = (
-            turn.project.repo.to_lowercase(),
-            pull.number,
-            pull.head_sha.clone(),
-        );
-        if lock(&self.watched).tried.contains(&tried) {
-            return Ok(Acted::Done);
-        }
         if *turn.left == 0 {
-            return Ok(Acted::Later);
+            return Ok(Acted::Again);
         }
         *turn.left -= 1;
-        lock(&self.watched).tried.insert(tried);
-        adopt(turn, rule, pull, change).await;
-        Ok(Acted::Done)
+        let claim = adopt(turn, rule, pull, change).await;
+        Ok(self.settle(attempt, claim, &what))
+    }
+
+    /// Remember how the claim of `attempt` went: a refusal holds at this head,
+    /// and another failure is tried again at the next polls, only so many.
+    fn settle(&self, attempt: Attempt, claim: Claim, what: &str) -> Acted {
+        let mut watch = lock(&self.watched);
+        let tries = watch.failed.remove(&attempt).unwrap_or(0) + 1;
+        match claim {
+            Claim::Made => Acted::Done,
+            Claim::Refused => {
+                watch.refused.insert(attempt);
+                Acted::Done
+            }
+            Claim::Failed if tries < MAX_TRIES => {
+                watch.failed.insert(attempt, tries);
+                Acted::Again
+            }
+            Claim::Failed => {
+                log(&format!("{what}: given up after {tries} failed claims"));
+                Acted::Done
+            }
+        }
     }
 }
 

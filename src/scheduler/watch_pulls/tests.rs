@@ -410,32 +410,115 @@ async fn leaves_a_pull_request_that_has_a_ticket() {
     assert_eq!(dispatched(&fake, &all[0]), Vec::<serde_json::Value>::new());
 }
 
-/// A claim that fails is not tried again every poll, only once the head moves.
+/// A claim that fails, as when GitHub answers a 502, is tried again at the
+/// next poll without anything new happening.
 #[tokio::test]
-async fn tries_a_failed_claim_again_only_at_another_head() {
+async fn a_failed_claim_is_tried_again_at_the_next_poll() {
     let fake = Fake::new("").await;
-    let adopt = DispatchRule {
-        label: Some("amaru-adopt".into()),
-        ..rule(PullEvent::Labeled, RuleAction::Takeover)
-    };
-    let scheduler = watching(&fake, &[adopt], &[300]).await;
-    let relabel = |s: &Arc<Scheduler>| {
-        let s = Arc::clone(s);
-        let fake = &fake;
-        async move {
-            fake.update_pull(300, |p| p.labels.retain(|l| l != "amaru-adopt"));
-            s.dispatch_pulls().await.unwrap();
-            fake.update_pull(300, |p| p.labels.push("amaru-adopt".into()));
-            s.dispatch_pulls().await.unwrap();
-        }
-    };
+    let rules = [rule(PullEvent::Opened, RuleAction::Takeover)];
+    let scheduler = watching(&fake, &rules, &[]).await;
+    fake.push_pull(301, "new.txt", "new").await;
     fake.forge.state().pr_failures = 1;
-    relabel(&scheduler).await;
+    scheduler.dispatch_pulls().await.unwrap();
     assert_eq!(adopted(&fake), NONE, "GitHub failed");
-    relabel(&scheduler).await;
-    assert_eq!(adopted(&fake), NONE, "tried at this head already");
-    fake.push_pull(300, "old.txt", "pushed").await;
-    relabel(&scheduler).await;
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(adopted(&fake), [301]);
+}
+
+/// A claim that keeps failing is given up after so many polls.
+#[tokio::test]
+async fn gives_up_a_claim_that_keeps_failing() {
+    let fake = Fake::new("").await;
+    let rules = [rule(PullEvent::Opened, RuleAction::Takeover)];
+    let scheduler = watching(&fake, &rules, &[]).await;
+    fake.push_pull(301, "new.txt", "new").await;
+    let tries = usize::try_from(MAX_TRIES).unwrap();
+    fake.forge.state().pr_failures = tries + 1;
+    for _ in 0..=tries {
+        scheduler.dispatch_pulls().await.unwrap();
+    }
+    assert_eq!(adopted(&fake), NONE);
+    assert_eq!(fake.forge.state().pr_failures, 1, "tried {tries} times");
+}
+
+/// A project that pushes from its fork, and cannot push to the branches of
+/// `me/app`, where the pull requests people open live here.
+async fn without_push_access() -> Fake {
+    let fake = Fake::with_project("", "fork: bot/app\n").await;
+    fake.forge.state().pushable_repos = vec!["bot/app".into()];
+    fake
+}
+
+fn labeled_rule(label: &str, action: RuleAction) -> DispatchRule {
+    DispatchRule {
+        label: Some(label.into()),
+        ..rule(PullEvent::Labeled, action)
+    }
+}
+
+/// A babysit the bot cannot push for is not asked again at the same head, and
+/// leaves the pull request to a rule that takes it over.
+#[tokio::test]
+async fn a_refused_babysit_is_not_asked_again_and_leaves_a_takeover_free() {
+    let fake = without_push_access().await;
+    let rules = [
+        labeled_rule("babysit-me", RuleAction::Babysit),
+        labeled_rule("amaru-adopt", RuleAction::Takeover),
+    ];
+    let scheduler = watching(&fake, &rules, &[300]).await;
+    let relabel = |label: &'static str| {
+        fake.update_pull(300, |p| p.labels.retain(|l| l != label));
+        fake.update_pull(300, |p| p.labels.push(label.into()));
+    };
+    relabel("babysit-me");
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(adopted(&fake), NONE, "the bot cannot push there");
+
+    // A read of the pull request, which a claim starts with, would fail.
+    fake.forge.state().pr_failures = 1;
+    fake.update_pull(300, |p| p.labels.retain(|l| l != "babysit-me"));
+    scheduler.dispatch_pulls().await.unwrap();
+    relabel("babysit-me");
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(fake.forge.state().pr_failures, 1, "not asked again");
+    fake.forge.state().pr_failures = 0;
+
+    relabel("amaru-adopt");
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(adopted(&fake), [300]);
+    let mode = tickets(&fake)[0].impl_data().and_then(|d| d.adopt_mode);
+    assert_eq!(mode, Some(AdoptMode::Takeover));
+}
+
+/// A pull request that a ticket reviews is adopted once the review ends, not
+/// passed over.
+#[tokio::test]
+async fn adopts_once_the_review_of_the_pull_request_ends() {
+    let fake = Fake::new("").await;
+    let scheduler = watching(
+        &fake,
+        &[labeled_rule("amaru-adopt", RuleAction::Takeover)],
+        &[300],
+    )
+    .await;
+    let review = ClaimOpts {
+        review: true,
+        ..ClaimOpts::default()
+    };
+    let reference = "https://github.com/me/app/pull/300";
+    let queued = actions::claim(&fake.svc, reference, review).await.unwrap();
+    assert!(matches!(queued, Claimed::Queued(_)));
+    let reviewing = fake
+        .svc
+        .store
+        .open_ticket("me/app", &Kind::PullRequest, 300);
+    let reviewing = reviewing.unwrap().unwrap();
+    fake.update_pull(300, |p| p.labels.push("amaru-adopt".into()));
+    scheduler.dispatch_pulls().await.unwrap();
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(adopted(&fake), NONE, "it is being reviewed");
+    actions::cancel(&fake.svc, reviewing.id).await.unwrap();
+    scheduler.dispatch_pulls().await.unwrap();
     assert_eq!(adopted(&fake), [300]);
 }
 

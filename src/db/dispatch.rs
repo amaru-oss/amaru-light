@@ -45,7 +45,7 @@ impl PullEvent {
 }
 
 /// What a rule does with a pull request it matches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleAction {
     /// Adopt it and push to its own branch.
