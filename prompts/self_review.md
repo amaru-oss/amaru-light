@@ -6,7 +6,7 @@ When `.amaru/context/issue-comments.md` exists, it has the comments on the issue
 
 Use `git diff {{base}}...HEAD` and read the surrounding code. Look for bugs, missing tests, unmet
 requirements and violations of the repository's conventions. Do not modify any file
-and do not commit.
+and do not commit.{{checks}}
 
 {{level}}
 

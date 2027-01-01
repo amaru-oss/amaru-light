@@ -1074,6 +1074,7 @@ impl Job<'_> {
         let mut vars = self.issue_vars();
         vars.push(("level".into(), review_framing(level).to_owned()));
         vars.push(("compared_with".into(), self.compared_with()));
+        vars.push(("checks".into(), self.checks_passed().await?));
         let prompt = self.svc.prompts.render("self_review", &as_refs(&vars));
         let review = self.turn(&reviewer, &prompt, Session::Separate).await?;
         self.event("SELF_REVIEW", &serde_json::json!({ "status": format!("{:?}", review.status), "summary": review.summary }))?;
@@ -1096,6 +1097,17 @@ impl Job<'_> {
         // findings are not kept.
         self.ticket.self_reviewed = true;
         Ok(StepEnd::Changed)
+    }
+
+    /// What the review prompt says about the project's checks: that they all
+    /// passed on the commit under review, when they did, so that the reviewer
+    /// does not run them again (#812).
+    async fn checks_passed(&self) -> Result<String> {
+        let Some(progress) = self.ticket.checks.as_deref() else {
+            return Ok(String::new());
+        };
+        let head = self.svc.workspace.head(&self.worktree()?).await?;
+        Ok(checks_passed_note(progress, &self.project.checks, &head))
     }
 
     /// Weigh the change and decide the review: `None` skips it as trivial,
@@ -1855,6 +1867,35 @@ const fn review_framing(level: Level) -> &'static str {
             "Be thorough: check the tests, the edge cases and the error paths, not only the happy path."
         }
     }
+}
+
+/// The paragraph of the self-review prompt that says the project's `checks`
+/// all passed on `head`; empty when there are none, when they ran on another
+/// commit, or when one of them did not pass there.
+pub(super) fn checks_passed_note(
+    progress: &Progress,
+    checks: &[CheckSettings],
+    head: &str,
+) -> String {
+    let passed = progress.commit == head
+        && progress.failure.is_none()
+        && !checks.is_empty()
+        && checks.iter().all(|c| progress.has_passed(c));
+    if !passed {
+        return String::new();
+    }
+    let names = checks
+        .iter()
+        .map(|c| match c.run.trim() {
+            // A command of several lines does not fit between backticks.
+            run if run.is_empty() || run.contains('\n') => format!("- {}", c.name),
+            run => format!("- {} (`{run}`)", c.name),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "\n\nThe project's checks passed on the commit under review, `{head}`:\n\n{names}\n\nDo not run them again: their result stands. Running one test, or a few, to confirm a finding is fine."
+    )
 }
 
 /// Markdown bullets for a list of lines, or `(none)` when it is empty.
