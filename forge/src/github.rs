@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 mod api;
 use api::is_missing_ref;
-pub use api::{Answer, GhCli, GitHubApi, Method, Refused, Request, is_not_found};
+pub use api::{Answer, GhCli, GitHubApi, Method, Refused, Request, is_no_answer, is_not_found};
 
 /// How many conditional-GET responses the ETag cache keeps, and the total size
 /// of the bodies it holds, before it evicts the least recently used one. A
@@ -1068,14 +1068,15 @@ impl Forge for GitHub {
         let mut failed = Vec::new();
         for job in jobs.iter().filter(|j| has_failed(j)).take(limit) {
             let path = format!("repos/{repo}/actions/jobs/{}/logs", job["id"]);
-            // Plain text, not JSON, and too large to keep.
-            let log = match self.api.send(&Request::get(path)).await {
-                Ok(Answer::Fresh { body, .. }) => body,
-                Ok(Answer::NotModified) => String::new(),
+            // Too large to keep.
+            let log = match self.api.send(&Request::text(path)).await {
+                Ok(Answer::Fresh { body, .. }) => Ok(body),
+                Ok(Answer::NotModified) => Ok(String::new()),
                 // GitHub deletes logs after a while, and has none of a job
                 // that never started.
-                Err(e) if is_not_found(&e) => String::new(),
-                Err(e) => return Err(e),
+                Err(e) if is_not_found(&e) => Ok(String::new()),
+                Err(e) if is_no_answer(&e) => return Err(e),
+                Err(e) => Err(format!("{e:#}")),
             };
             failed.push(FailedJob {
                 name: text(&job["name"]),

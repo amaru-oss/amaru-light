@@ -8,8 +8,8 @@ use super::{
 };
 use crate::{
     db::NewBuild,
-    forge::{Build, BuildResult, FailedJob, is_not_found},
-    process::tail,
+    forge::{Build, BuildResult, FailedJob, Refused, is_no_answer, is_not_found},
+    process::{is_out_of_time, tail},
     settings::ProjectSettings,
     ticket::{BuildData, State, Ticket},
 };
@@ -23,7 +23,7 @@ const JOBS: usize = 3;
 const LOG_BYTES: usize = 6000;
 
 /// What the agent is asked for, on top of the text about the build.
-pub(super) const TASK: &str = "This is a build that failed, not an issue that somebody wrote: the text below has the end of the logs of its failed jobs. Find the cause and fix it; do not skip, disable or weaken what fails. When the cause is not in this repository, such as a registry that is down, a secret that is missing or a runner without the label that a job asks for, change nothing, report \"blocked\" and say what a person has to do.";
+pub(super) const TASK: &str = "This is a build that failed, not an issue that somebody wrote: the text below has the end of the logs of its failed jobs. Find the cause and fix it; do not skip, disable or weaken what fails. When the cause is not in this repository, such as a registry that is down, a secret that is missing or a runner without the label that a job asks for, change nothing, report \"blocked\" and say what a person has to do. Where the log of a job is missing, work from the name of the job and the file of the CI workflow: run what the job runs, and report \"blocked\" when it does not fail for you.";
 
 /// What the issue about a build asks for. Posted on GitHub: in the indicative, as
 /// the prompt guard takes an instruction for an injection.
@@ -38,7 +38,7 @@ pub(crate) async fn describe(svc: &Services, project: &ProjectSettings, build: B
         repo: project.repo.clone(),
         run: build.id,
         title: format!("The {} workflow fails on {branch}", build.name),
-        body: body(&build, branch, &jobs),
+        body: body(&build, branch, &jobs, ""),
         build: BuildData {
             workflow: build.workflow,
             name: build.name,
@@ -104,7 +104,9 @@ async fn renew(
         Err(e) if refused(&e) => no_logs(project, &build, &e),
         read => read?,
     };
-    ticket.body = body(&build, &project.base_branch, &jobs);
+    let same = ticket.build().is_some_and(|b| b.commit == build.commit);
+    let before = if same { ticket.body.as_str() } else { "" };
+    ticket.body = body(&build, &project.base_branch, &jobs, before);
     if let Some(about) = ticket.build_mut() {
         about.moved |= about.commit != build.commit;
         about.commit = build.commit;
@@ -159,8 +161,16 @@ pub(crate) async fn poll(svc: &Services, mut ticket: Ticket) -> Result<()> {
         .settings
         .project(&ticket.repo)
         .context("unknown project")?;
-    let Some(passed) = second_try(svc, project, &mut ticket).await? else {
-        return Ok(());
+    let passed = match second_try(svc, project, &mut ticket).await {
+        Ok(Some(passed)) => passed,
+        Ok(None) => return Ok(()),
+        // GitHub never says how it went, and a person wants the work to go on.
+        Err(e) if !passes(&e) && guided(svc, &ticket)? => {
+            let item = ticket.reference();
+            crate::scheduler::log(&format!("{item}: goes on with the guidance, after: {e:#}"));
+            false
+        }
+        Err(e) => return Err(e),
     };
     // The run says which state follows. A step that no job marked as waiting
     // yet runs again, and finds the same.
@@ -168,6 +178,16 @@ pub(crate) async fn poll(svc: &Services, mut ticket: Ticket) -> Result<()> {
     ticket.reason = None;
     let state = ("STATE", json!({ "from": State::Waiting }));
     go_on(svc, &mut ticket, state, |t| end_retry(svc, t, passed))
+}
+
+/// Whether `e` may be gone at the next poll.
+fn passes(e: &anyhow::Error) -> bool {
+    let fails = |r: &Refused| r.status >= 500;
+    is_no_answer(e) || is_out_of_time(e) || e.downcast_ref().is_some_and(fails)
+}
+
+fn guided(svc: &Services, ticket: &Ticket) -> Result<bool> {
+    Ok(!svc.store.pending_guidance(ticket.id)?.is_empty())
 }
 
 impl Job<'_> {
@@ -261,8 +281,9 @@ fn unfixed(why: &str) -> String {
     format!("Amaru could not fix this build:\n\n> {quoted}")
 }
 
-/// What failed, and where.
-fn body(build: &Build, branch: &str, jobs: &[FailedJob]) -> String {
+/// What failed, and where. A log that cannot be read is taken from `before`, the
+/// text about an earlier attempt at the same commit, when that has it.
+fn body(build: &Build, branch: &str, jobs: &[FailedJob], before: &str) -> String {
     let tries = match build.run.attempt {
         1 => "Its failed jobs did not run a second time.".to_owned(),
         n => format!("It failed in attempt {n} too."),
@@ -273,13 +294,36 @@ fn body(build: &Build, branch: &str, jobs: &[FailedJob]) -> String {
     );
     for job in jobs {
         text.push_str(&format!("\n### [{}]({})\n", job.name, job.url));
-        let log = excerpt(&job.log);
+        let log = match &job.log {
+            Ok(log) => excerpt(log),
+            Err(why) => {
+                crate::scheduler::log(&format!("cannot read the log of {}: {why}", job.url));
+                let earlier = log_of(before, &job.name);
+                text.push_str(match earlier {
+                    Some(_) => {
+                        "\nIts log could not be read. This one is from an earlier attempt:\n"
+                    }
+                    None => "\nIts log could not be read.\n",
+                });
+                earlier.unwrap_or_default().to_owned()
+            }
+        };
         if !log.is_empty() {
             let fence = fence(&log);
             text.push_str(&format!("\n{fence}text\n{log}\n{fence}\n"));
         }
     }
     text
+}
+
+/// The log of the job `name` in a text that [`body`] wrote.
+fn log_of<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let (_, job) = text.split_once(&format!("\n### [{name}]("))?;
+    let (_, job) = job.split_once(")\n\n")?;
+    let (fence, job) = job.split_once("text\n")?;
+    let is_fence = fence.len() >= 3 && fence.chars().all(|c| c == '`');
+    let (log, _) = job.split_once(&format!("\n{fence}\n"))?;
+    is_fence.then_some(log)
 }
 
 /// The end of a job's log up to its last error: the steps that clean up come
@@ -370,10 +414,24 @@ mod tests {
             url: "the page".into(),
             created_at: String::new(),
         };
-        let text = body(&build, "main", &[]);
+        let job = FailedJob {
+            name: "test".into(),
+            url: "the job".into(),
+            log: Err("HTTP 502".into()),
+        };
+        let text = body(&build, "main", &[job], "");
         for posted in [WANTED, &text, &unfixed("no runner has a GPU")] {
             crate::testing::assert_indicative(posted);
         }
+    }
+
+    #[test]
+    fn finds_the_log_of_one_job() {
+        let text = "\n### [lint](a)\n\nIts log could not be read.\n\n\
+                    ### [test](b)\n\n````text\n```\nx\n````\n";
+        assert_eq!(log_of(text, "test"), Some("```\nx"));
+        assert_eq!(log_of(text, "lint"), None);
+        assert_eq!(log_of("", "test"), None);
     }
 
     #[test]

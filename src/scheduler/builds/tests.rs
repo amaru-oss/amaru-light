@@ -31,6 +31,14 @@ fn build(id: u64, attempt: u64, result: BuildResult) -> Build {
     }
 }
 
+fn job(log: Result<&str, &str>) -> FailedJob {
+    FailedJob {
+        name: "clippy".into(),
+        url: "the job".into(),
+        log: log.map(Into::into).map_err(Into::into),
+    }
+}
+
 fn newest(fake: &Fake, build: Build) {
     fake.forge.state().builds = vec![build];
 }
@@ -115,11 +123,9 @@ async fn a_build_that_passes_the_second_time_ends_its_ticket() {
 #[tokio::test]
 async fn a_build_that_fails_twice_becomes_a_pull_request_without_an_issue() {
     let (fake, scheduler) = watching().await;
-    fake.forge.state().failed_jobs = vec![FailedJob {
-        name: "clippy".into(),
-        url: "https://github.com/me/app/actions/runs/1/job/2".into(),
-        log: "2026-12-27T07:00:00.0000000Z ##[error]unused import\n".into(),
-    }];
+    fake.forge.state().failed_jobs = vec![job(Ok(
+        "2026-12-27T07:00:00.0000000Z ##[error]unused import\n",
+    ))];
     newest(&fake, build(1, 1, BuildResult::Failed));
     settle(&scheduler).await;
     newest(&fake, build(1, 2, BuildResult::Failed));
@@ -189,11 +195,9 @@ async fn an_issue_about_a_build_holds_no_secret() {
         r#"{{"status":"blocked","summary":"Stuck","blocker":{{"kind":"decision","detail":"Agent saw {secret}"}}}}"#
     );
     std::fs::write(fake.dir.path().join("agent/block"), blocked).unwrap();
-    fake.forge.state().failed_jobs = vec![FailedJob {
-        name: "clippy".into(),
-        url: "https://github.com/me/app/actions/runs/1/job/2".into(),
-        log: format!("2026-12-27T07:00:00.0000000Z ##[error]job saw {secret}\n"),
-    }];
+    fake.forge.state().failed_jobs = vec![job(Ok(&format!(
+        "2026-12-27T07:00:00.0000000Z ##[error]job saw {secret}\n"
+    )))];
     newest(&fake, build(1, 2, BuildResult::Failed));
     settle(&scheduler).await;
     let body = fake.forge.lookup(opened(&fake)[0]).body;
@@ -306,26 +310,61 @@ async fn a_failure_from_before_a_pass_gets_no_ticket() {
     assert_eq!(tickets(&fake).len(), 1, "run 4 fails when started again");
 }
 
+/// As when `gh` refused to print it: the next poll would fail in the same way.
 #[tokio::test]
-async fn an_outage_leaves_the_ticket_its_logs() {
+async fn a_log_that_cannot_be_read_does_not_stop_the_ticket() {
+    for first in [Ok("##[error]the disk is full"), Err("refused")] {
+        let (fake, scheduler) = watching().await;
+        fake.forge.state().failed_jobs = vec![job(first)];
+        newest(&fake, build(1, 1, BuildResult::Failed));
+        settle(&scheduler).await;
+        assert_eq!(state(&fake), State::Waiting);
+        fake.forge.state().failed_jobs = vec![job(Err("refused"))];
+        newest(&fake, build(1, 2, BuildResult::Failed));
+        settle(&scheduler).await;
+        settle(&scheduler).await;
+        assert_eq!(state(&fake), State::AwaitingReview);
+        let body = &tickets(&fake)[0].body;
+        assert!(body.contains("### [clippy](the job)"), "{body}");
+        assert!(body.contains("It failed in attempt 2 too."), "{body}");
+        let known = first.unwrap_or("Its log could not be read.");
+        assert!(body.contains(known), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_ticket_waits_for_logs_without_a_connection() {
     let (fake, scheduler) = watching().await;
-    fake.forge.state().failed_jobs = vec![FailedJob {
-        name: "test".into(),
-        url: "the job".into(),
-        log: "##[error]the disk is full".into(),
-    }];
     newest(&fake, build(1, 1, BuildResult::Failed));
     settle(&scheduler).await;
-    assert_eq!(state(&fake), State::Waiting);
-    fake.forge.state().logs_outage = Some("502 Bad Gateway");
+    fake.forge.state().logs_outage = Some("no connection");
     newest(&fake, build(1, 2, BuildResult::Failed));
     settle(&scheduler).await;
     assert_eq!(state(&fake), State::Waiting);
-    assert!(tickets(&fake)[0].body.contains("the disk is full"));
+    fake.forge.state().failed_jobs = vec![job(Ok("##[error]the disk is full"))];
     fake.forge.state().logs_outage = None;
     settle(&scheduler).await;
     assert_ne!(state(&fake), State::Waiting);
     assert!(tickets(&fake)[0].body.contains("the disk is full"));
+}
+
+#[tokio::test]
+async fn guidance_ends_a_wait_that_github_cannot_end() {
+    let (fake, scheduler) = watching().await;
+    newest(&fake, build(1, 1, BuildResult::Failed));
+    settle(&scheduler).await;
+    let id = tickets(&fake)[0].id;
+    let guide = crate::actions::guide(&fake.svc, id, "Try another way", "web");
+    guide.await.unwrap();
+    // This may pass, and the second try still runs.
+    fake.forge.state().builds_error = Some((Some(502), "Bad Gateway"));
+    settle(&scheduler).await;
+    assert_eq!(state(&fake), State::Waiting);
+    fake.forge.state().builds_error = Some((None, "the answer is not JSON"));
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(state(&fake), State::AwaitingReview);
+    assert!(fake.prompts().concat().contains("Try another way"));
 }
 
 /// Newer runs of other CI workflows push the ticket's own off the list.

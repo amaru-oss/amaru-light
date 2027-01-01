@@ -31,6 +31,12 @@ fn writes_the_arguments_of_gh() {
 }
 
 #[test]
+fn lets_gh_print_a_log_with_colours() {
+    let log = Request::text("jobs/2/logs");
+    assert_eq!(argv(&log), "api --allow-escape-sequences jobs/2/logs");
+}
+
+#[test]
 fn tells_requests_apart_in_the_cache() {
     let one = Request::get("x").field("labels", "a");
     assert_ne!(one.key(), Request::get("x").field("labels", "b").key());

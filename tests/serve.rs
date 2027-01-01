@@ -4572,7 +4572,8 @@ const WATCHING: Setup = Setup {
     ..DEFAULT
 };
 
-const BROKEN: &str = "2026-12-27T07:19:07.0568059Z error: unused import\n\
+/// With colours, as `cargo` prints them: `gh` 2.97 and newer refuse those unless told otherwise.
+const BROKEN: &str = "2026-12-27T07:19:07.0568059Z \u{1b}[1m\u{1b}[91merror\u{1b}[0m: unused import\n\
                       2026-12-27T07:19:07.0682092Z ##[error]Process completed with exit code 2.\n";
 
 /// The issues of me/app the bot opened, by number.
