@@ -6,16 +6,17 @@
 //! A ticket that is blocked or waits keeps its claim: it is still this
 //! installation's work. A finished one lets it go, except a DONE ticket whose
 //! issue stays open (Jira, `tickets_from`) or that ended without a pull
-//! request (an analysis): nothing closes that issue, so its ref keeps the
-//! other installations off it until a person releases it (`amaru claims
-//! release`).
+//! request (an analysis), or whose GitHub issue the merge left open: nothing
+//! closes that issue, so its ref keeps the other installations off it until a
+//! person releases it (`amaru claims release`).
 
 use super::{Job, Services, blocked};
 use crate::db::Conflict;
 use crate::{
     forge::{
-        Kind,
+        IssueRef, Kind,
         claim::{self, Claim, Claimed},
+        is_not_found,
     },
     scheduler::log_err,
     ticket::{Origin, State, Ticket},
@@ -211,8 +212,8 @@ pub async fn release_by_hand(svc: &Services, repo: &str, name: &str) -> Result<b
 /// installation holds it and no other ticket here uses it, or keep it for an
 /// issue that nothing closes. Run on every poll; it reads the store only, and
 /// calls GitHub three times per claim to delete (read the ref and its commit,
-/// then delete). Tickets with a job running are left
-/// to it.
+/// then delete), and for a merged ticket once more first, to read whether the
+/// merge closed its issue. Tickets with a job running are left to it.
 pub async fn release_claims(svc: &Services, running: &[i64]) -> Result<()> {
     for mut ticket in svc.store.claims_to_release()? {
         if running.contains(&ticket.id) {
@@ -230,6 +231,7 @@ pub async fn release_claims(svc: &Services, running: &[i64]) -> Result<()> {
 
 /// Whether a finished ticket keeps its claim: its issue stays open after the
 /// work, so only the claim keeps the other installations from doing it again.
+/// A GitHub issue that its merge left open is found by [`left_open`].
 fn keeps_claim(ticket: &Ticket) -> bool {
     ticket.state == State::Done && (ticket.kind.stays_open() || ticket.pr().is_none())
 }
@@ -240,18 +242,18 @@ async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     };
     let (kind, payload) = if keeps_claim(ticket) {
         ("CLAIM_KEPT", json!({ "claim": name }))
+    } else if let Some(open) = left_open(svc, ticket, &name).await? {
+        match open {
+            LeftOpen::LookAgain => return Ok(()),
+            LeftOpen::Keep => {
+                let why = "the issue stayed open after the merge";
+                ("CLAIM_KEPT", json!({ "claim": name, "why": why }))
+            }
+        }
     } else if let Some(why) = not_to_delete(svc, ticket, &name).await? {
         ("CLAIM_LEFT", json!({ "claim": name, "why": why }))
     } else if still_finished(svc, ticket)? {
-        let deleted = svc.forge.release_claim(&ticket.repo, &name).await?;
-        crate::scheduler::log(&format!("{}: released {name}", ticket.reference()));
-        let payload = json!({ "claim": name, "gone_already": !deleted });
-        ticket.claim = None;
-        return match svc.store.save(ticket) {
-            Ok(()) => svc.store.event(ticket.id, "CLAIM_RELEASED", &payload),
-            Err(e) if e.is::<Conflict>() => forget_gone_claim(svc, ticket.id, &name, &payload),
-            Err(e) => Err(e),
-        };
+        return delete(svc, ticket, &name).await;
     } else {
         // Started again since it was read: its job holds the claim now.
         return Ok(());
@@ -259,6 +261,62 @@ async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     ticket.claim = None;
     svc.store.save(ticket)?;
     svc.store.event(ticket.id, kind, &payload)
+}
+
+/// How many polls find the issue of a merged ticket still open before its
+/// claim is kept: GitHub may close it a little after the merge.
+const OPEN_LOOKS: usize = 3;
+
+/// What to do with the claim of a merged ticket whose issue is still open.
+enum LeftOpen {
+    /// Look again on a later poll: GitHub may not have closed it yet.
+    LookAgain,
+    /// Keep the ref, as for an issue that nothing closes: the merged work
+    /// must not be done a second time by another installation, which has no
+    /// hold of its own on the issue (`review::finish`).
+    Keep,
+}
+
+/// Whether the GitHub issue of a merged ticket stayed open, as when the pull
+/// request only refers to it or merged into another branch than the default
+/// one. None when it closed, or for another ticket: its claim may go then.
+/// One GitHub call per poll, on at most [`OPEN_LOOKS`] polls.
+async fn left_open(svc: &Services, ticket: &Ticket, name: &str) -> Result<Option<LeftOpen>> {
+    if ticket.state != State::Done || !matches!(ticket.issue(), Some(IssueRef::GitHub(_))) {
+        return Ok(None);
+    }
+    let Some(item) = ticket.forge_item() else {
+        return Ok(None);
+    };
+    let open = match svc.source.issue(&item.repo, item.number).await {
+        Ok(issue) => issue.open,
+        // Deleted, or moved to another repository: nobody works on it here.
+        Err(e) if is_not_found(&e) => false,
+        Err(e) => return Err(e),
+    };
+    if !open {
+        return Ok(None);
+    }
+    let looks = svc.store.events_of_kind(ticket.id, "CLAIM_LOOKS")?.len() + 1;
+    if looks >= OPEN_LOOKS {
+        return Ok(Some(LeftOpen::Keep));
+    }
+    let payload = json!({ "claim": name, "looks": looks });
+    svc.store.event(ticket.id, "CLAIM_LOOKS", &payload)?;
+    Ok(Some(LeftOpen::LookAgain))
+}
+
+/// Delete the claim `name` of the finished `ticket`, and forget it.
+async fn delete(svc: &Services, ticket: &mut Ticket, name: &str) -> Result<()> {
+    let deleted = svc.forge.release_claim(&ticket.repo, name).await?;
+    crate::scheduler::log(&format!("{}: released {name}", ticket.reference()));
+    let payload = json!({ "claim": name, "gone_already": !deleted });
+    ticket.claim = None;
+    match svc.store.save(ticket) {
+        Ok(()) => svc.store.event(ticket.id, "CLAIM_RELEASED", &payload),
+        Err(e) if e.is::<Conflict>() => forget_gone_claim(svc, ticket.id, name, &payload),
+        Err(e) => Err(e),
+    }
 }
 
 /// Whether the stored ticket is still the finished one `ticket` was read as:

@@ -179,6 +179,8 @@ async fn a_finished_ticket_lets_its_claim_go() {
     for state in [State::Done, State::Cancelled] {
         let fake = shared().await;
         let ticket = ended(&fake, state).await;
+        // The merge closed the issue.
+        fake.forge.update_issue(1, |i| i.open = false);
         // Not while its job runs.
         release_claims(&fake.svc, &[ticket.id]).await.unwrap();
         assert!(fake.forge.state().claims.contains_key(&key("github-1")));
@@ -353,4 +355,45 @@ async fn an_adopted_pull_request_claimed_elsewhere_is_cancelled_quietly() {
     assert!(forge.comments.is_empty(), "{:?}", forge.comments);
     assert!(forge.labels.is_empty(), "{:?}", forge.labels);
     assert_eq!(forge.claims[&key(&name)], theirs(&name));
+}
+
+/// The pull request merged but only referred to the issue, which stays open:
+/// the claim stays, or another installation, which has no hold of its own on
+/// the issue, would do the merged work again. GitHub may close the issue a
+/// little after the merge, so a few polls look again first.
+#[tokio::test]
+async fn a_merged_ticket_keeps_its_claim_while_its_issue_stays_open() {
+    let fake = shared().await;
+    let ticket = ended(&fake, State::Done).await;
+    assert!(ticket.pr().is_some());
+    for look in 1..OPEN_LOOKS {
+        release_claims(&fake.svc, &[]).await.unwrap();
+        let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+        assert_eq!(stored.claim.as_deref(), Some("github-1"), "look {look}");
+    }
+    release_claims(&fake.svc, &[]).await.unwrap();
+    let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert_eq!(stored.claim, None, "kept: no later poll looks at it");
+    let kinds = events(&fake, &stored);
+    assert!(kinds.contains(&"CLAIM_KEPT".to_owned()), "{kinds:?}");
+    let looks = kinds.iter().filter(|k| *k == "CLAIM_LOOKS").count();
+    assert_eq!(looks, OPEN_LOOKS - 1);
+    let forge = fake.forge.state();
+    assert!(forge.claims.contains_key(&key("github-1")), "the ref stays");
+    assert!(!forge.claim_calls.iter().any(|c| c.starts_with("release")));
+}
+
+/// GitHub closed the issue a poll after the merge: the claim goes then.
+#[tokio::test]
+async fn a_merged_ticket_lets_its_claim_go_once_its_issue_closes() {
+    let fake = shared().await;
+    let ticket = ended(&fake, State::Done).await;
+    release_claims(&fake.svc, &[]).await.unwrap();
+    assert!(fake.forge.state().claims.contains_key(&key("github-1")));
+    fake.forge.update_issue(1, |i| i.open = false);
+    release_claims(&fake.svc, &[]).await.unwrap();
+    assert!(fake.forge.state().claims.is_empty());
+    let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert_eq!(stored.claim, None);
+    assert!(events(&fake, &stored).contains(&"CLAIM_RELEASED".to_owned()));
 }

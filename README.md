@@ -108,8 +108,9 @@ stops when another installation holds it. The claim names its holder as
 read the claim and this name; whose claim it is is decided by the whole
 installation id, never by the name. The bot needs the Write role there;
 `amaru doctor` says when it is missing. A finished ticket deletes its claim,
-except when its issue stays open (Jira, `tickets_from`, an analysis): then the
-claim keeps the others off it. `amaru claims owner/name` lists the claims,
+except when its issue stays open (Jira, `tickets_from`, an analysis, or a
+GitHub issue that the merged pull request did not close): then the claim keeps
+the others off it. `amaru claims owner/name` lists the claims,
 and `amaru claims release owner/name github-12` deletes one that an
 installation which is gone left.
 
