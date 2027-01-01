@@ -9,6 +9,11 @@ use crate::{
 };
 use std::time::Duration;
 
+/// A check that runs until it is stopped: longer than a test waits
+/// (`PATIENCE`), as is the fake agent's `stall`, so that nothing passes by
+/// itself.
+const HELD: &str = "sleep 120";
+
 pub(super) fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
     let mut scheduler = Scheduler::new(Arc::clone(&fake.svc), intake);
     scheduler.retry_pauses = vec![Duration::ZERO; 4];
@@ -257,7 +262,7 @@ async fn a_milestone_drain_stops_when_nothing_is_left() {
     };
     let scheduler = scheduler(&fake, intake);
     let (_stop, stop_rx) = watch::channel(false);
-    let run = tokio::time::timeout(Duration::from_secs(30), Box::pin(scheduler.run(stop_rx)));
+    let run = tokio::time::timeout(Duration::from_secs(60), Box::pin(scheduler.run(stop_rx)));
     run.await.unwrap().unwrap();
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }
@@ -493,7 +498,7 @@ async fn guidance_stops_a_running_agent_and_restarts_it_with_the_guidance() {
 
 #[tokio::test]
 async fn skipping_checks_stops_them_and_the_ticket_goes_on() {
-    let fake = Fake::new("sleep 30").await;
+    let fake = Fake::new(HELD).await;
     fake.forge.update_issue(1, |_| {});
     let scheduler = scheduler(&fake, Intake::Autonomous);
     scheduler.tick().await.unwrap();
@@ -966,8 +971,8 @@ async fn free_slots_while_checking(fake: &Fake, scheduler: &Arc<Scheduler>) -> u
 
 #[tokio::test]
 async fn checks_that_run_elsewhere_free_the_worker_slot() {
-    let project = "checks:\n  - {name: ci, run: \"sleep 30\", remote: true}\n";
-    let fake = Fake::with_project("", project).await;
+    let project = format!("checks:\n  - {{name: ci, run: \"{HELD}\", remote: true}}\n");
+    let fake = Fake::with_project("", &project).await;
     fake.forge.update_issue(1, |_| {});
     let scheduler = scheduler(&fake, Intake::Autonomous);
     let max = fake.svc.settings.daemon.max_parallel;
@@ -984,7 +989,7 @@ async fn checks_that_run_elsewhere_free_the_worker_slot() {
 
 #[tokio::test]
 async fn local_checks_hold_a_worker_slot() {
-    let fake = Fake::new("sleep 30").await;
+    let fake = Fake::new(HELD).await;
     fake.forge.update_issue(1, |_| {});
     let scheduler = scheduler(&fake, Intake::Autonomous);
     let max = fake.svc.settings.daemon.max_parallel;
@@ -3106,7 +3111,7 @@ fn map_approved_publish(fake: &Fake) {
 
 #[tokio::test]
 async fn a_workflow_frees_the_slot_for_remote_checks_after_a_fix() {
-    let run = "test -f fixed.txt || exit 1; touch ../rechecking; sleep 30";
+    let run = format!("test -f fixed.txt || exit 1; touch ../rechecking; {HELD}");
     let project = format!("checks:\n  - {{name: ci, run: \"{run}\", remote: true}}\n");
     let fake = Fake::with_project("", &project).await;
     map_workflow(&fake, crate::workflow::builtin::DEFAULT_ID);

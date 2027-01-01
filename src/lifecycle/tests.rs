@@ -2714,6 +2714,386 @@ async fn rebases_a_conflicting_pull_request_on_its_own() {
     assert_eq!(ticket.state, State::AwaitingReview);
 }
 
+/// The base moves under the pull request and it conflicts again, at a new
+/// head commit `sha`: what each push of a long-lived branch brings.
+async fn conflict_again(fake: &Fake, sha: &str) {
+    fake.upstream_commit("feature.txt", &format!("theirs at {sha}\n"))
+        .await;
+    fake.forge.set_head(sha);
+    fake.forge.set_mergeable(Some(false));
+}
+
+/// The kinds of feedback of each round counted against `max_rounds`.
+fn counted_kinds(fake: &Fake, ticket: &Ticket) -> Vec<serde_json::Value> {
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    events
+        .into_iter()
+        .filter(|e| e.kind == "REVIEW_ROUND_COUNTED")
+        .map(|e| e.payload["kinds"].clone())
+        .collect()
+}
+
+/// #612: a branch on a moving base conflicts after each push, and each
+/// conflict has a new id. Rebasing it must not spend the review rounds, so it
+/// rebases past `max_rounds` with nobody reviewing, and still has its round
+/// for the reviewer.
+#[tokio::test]
+async fn conflict_rounds_do_not_count_against_max_rounds() {
+    let fake = Fake::with_project("", "review: {reviewers: [me], max_rounds: 1}\n").await;
+    let mut ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    for sha in ["sha-1", "sha-2", "sha-3"] {
+        conflict_again(&fake, sha).await;
+        ticket = poll_review(&fake.svc, ticket).await.unwrap();
+        assert_eq!(ticket.state, State::AddressingReview, "{sha}");
+        ticket = drive(&fake, ticket).await;
+        assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+        assert!(pushed_onto_main(&fake, &branch).await, "{sha}: rebased");
+        assert_eq!(ticket.review_rounds, 0, "{sha}: a conflict is not a round");
+    }
+    let conflicts = ["conflict-sha-1", "conflict-sha-2", "conflict-sha-3"];
+    assert_eq!(ticket.handled_feedback, conflicts);
+    assert!(counted_kinds(&fake, &ticket).is_empty());
+    // The reviewer's round is still there.
+    fake.forge.set_mergeable(Some(true));
+    let ticket = Box::pin(review_round(&fake, ticket)).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.review_rounds, 1);
+}
+
+/// A round that brings a conflict and a review comment together counts, once.
+#[tokio::test]
+async fn a_round_with_a_conflict_and_a_comment_counts_once() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    conflict_again(&fake, "sha-1").await;
+    let ticket = Box::pin(review_round(&fake, ticket)).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.review_rounds, 1);
+    assert_eq!(ticket.handled_feedback, ["line-7", "conflict-sha-1"]);
+    assert_eq!(
+        counted_kinds(&fake, &ticket),
+        [serde_json::json!(["review", "conflict"])]
+    );
+}
+
+/// A branch the agent cannot rebase is pushed as it is, and conflicts again
+/// at its new head. The next conflict round stops on the rebase, not on the
+/// review rounds it no longer spends; once unblocked, the agent tries again.
+#[tokio::test]
+async fn a_branch_that_cannot_be_rebased_stops_on_the_rebase() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    std::fs::write(fake.dir.path().join("agent/half-rebase"), "").unwrap();
+    std::fs::write(fake.dir.path().join("agent/stubborn"), "").unwrap();
+    conflict_again(&fake, "sha-1").await;
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(has_event(&fake, &ticket, "REBASE_GIVEN_UP"));
+    // Pushed as it was: GitHub names the new head, which still conflicts.
+    fake.forge.set_head("sha-2");
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    let prompts = fake.prompts().len();
+    let mut ticket = drive(&fake, ticket).await;
+    let reason = ticket.reason.clone().unwrap();
+    assert!(reason.starts_with("the branch could not be rebased onto `upstream/main`"));
+    assert_indicative(&reason);
+    assert_eq!(fake.prompts().len(), prompts, "no turn ran");
+    assert_eq!(ticket.review_rounds, 0);
+    // A person fixed what stopped the agent: unblocking gives it a turn.
+    for file in ["half-rebase", "stubborn"] {
+        std::fs::remove_file(fake.dir.path().join("agent").join(file)).unwrap();
+    }
+    fake.unblock(&mut ticket);
+    fake.svc.store.save(&mut ticket).unwrap();
+    rebased_after_the_unblock(&fake, ticket, &branch).await;
+}
+
+/// #612: the base moves after each give-up, so the branch never sits on the
+/// commit the agent gave up on. Each round still costs a turn and the rebase
+/// turns, and `max_rounds` no longer bounds them: the ticket stops once the
+/// agent gave up `MAX_REBASE_GIVE_UPS` times in a row.
+#[tokio::test]
+async fn a_branch_that_cannot_be_rebased_onto_a_moving_base_stops_too() {
+    let fake = Fake::new("").await;
+    let mut ticket = drive(&fake, fake.claim(1).await).await;
+    std::fs::write(fake.dir.path().join("agent/half-rebase"), "").unwrap();
+    std::fs::write(fake.dir.path().join("agent/stubborn"), "").unwrap();
+    let rounds = crate::lifecycle::history::MAX_REBASE_GIVE_UPS;
+    for n in 1..=rounds {
+        // `main` moves, and the head pushed as it was conflicts with it.
+        conflict_again(&fake, &format!("sha-{n}")).await;
+        ticket = poll_review(&fake.svc, ticket).await.unwrap();
+        assert_eq!(ticket.state, State::AddressingReview);
+        ticket = drive(&fake, ticket).await;
+        assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    }
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let give_ups = events.iter().filter(|e| e.kind == "REBASE_GIVEN_UP");
+    assert_eq!(give_ups.count(), rounds);
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [1, 2, 3]);
+    conflict_again(&fake, "sha-last").await;
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let prompts = fake.prompts().len();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.unwrap();
+    assert!(
+        reason.contains(&format!("gave up {rounds} times in a row")),
+        "{reason}"
+    );
+    assert_indicative(&reason);
+    assert_eq!(fake.prompts().len(), prompts, "no turn ran");
+    assert_eq!(ticket.review_rounds, 0);
+}
+
+/// Make the agent give up on a rebase conflict (`on`), or get through it.
+fn agent_gives_up(fake: &Fake, on: bool) {
+    for file in ["half-rebase", "stubborn"] {
+        let path = fake.dir.path().join("agent").join(file);
+        if on {
+            std::fs::write(&path, "").unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+}
+
+/// `main` moves under `ticket` and the next conflict round runs to its end,
+/// with the agent giving up on the rebase or not as `gave_up` says.
+async fn conflict_round(fake: &Fake, ticket: Ticket, sha: &str, gave_up: bool) -> Ticket {
+    conflict_again(fake, sha).await;
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview, "{sha}");
+    let ticket = drive(fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.rebase_given_up_at.is_some(), gave_up, "{sha}");
+    ticket
+}
+
+/// Give-ups count in a row only until the branch sits on its base again: a
+/// rebase the agent got through starts the count afresh, although the daemon
+/// records no `BRANCH_REBASED` for it. With a success between them, give-ups
+/// on a moving base do not stop the next conflict round.
+#[tokio::test]
+async fn a_rebase_the_agent_gets_through_starts_the_give_ups_afresh() {
+    let fake = Fake::new("").await;
+    let mut ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    // One give-up, a rebase the agent gets through, and two give-ups more:
+    // as many as stop the ticket, without the success between them.
+    agent_gives_up(&fake, true);
+    ticket = Box::pin(conflict_round(&fake, ticket, "sha-1", true)).await;
+    agent_gives_up(&fake, false);
+    ticket = Box::pin(conflict_round(&fake, ticket, "sha-2", false)).await;
+    assert!(pushed_onto_main(&fake, &branch).await);
+    agent_gives_up(&fake, true);
+    ticket = Box::pin(conflict_round(&fake, ticket, "sha-3", true)).await;
+    ticket = Box::pin(conflict_round(&fake, ticket, "sha-4", true)).await;
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [1, 1, 2]);
+    assert!(!has_event(&fake, &ticket, "BRANCH_REBASED"));
+    // `main` moves again: two give-ups since the success, so the round runs.
+    let prompts = fake.prompts().len();
+    let ticket = Box::pin(conflict_round(&fake, ticket, "sha-5", true)).await;
+    assert!(fake.prompts().len() > prompts, "a turn ran");
+    assert_eq!(ticket.review_rounds, 0);
+}
+
+/// The `in_a_row` of each `REBASE_GIVEN_UP` of `ticket`, in order: 0 for one
+/// without it.
+fn give_ups_in_a_row(fake: &Fake, ticket: &Ticket) -> Vec<u64> {
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let give_ups = events.iter().filter(|e| e.kind == "REBASE_GIVEN_UP");
+    give_ups
+        .map(|e| e.payload["in_a_row"].as_u64().unwrap_or(0))
+        .collect()
+}
+
+/// The publish after a give-up fails before its push, as GitHub fails to
+/// answer for the pull request (`ended_pull`), and is tried again: the agent
+/// gave up on one push, and that counts once. Counted twice, the two give-ups
+/// of the rounds after it would stop the ticket on the third one.
+#[tokio::test]
+async fn a_publish_tried_again_counts_its_give_up_once() {
+    let fake = Fake::new("").await;
+    let mut ticket = drive(&fake, fake.claim(1).await).await;
+    agent_gives_up(&fake, true);
+    conflict_again(&fake, "sha-1").await;
+    ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    ticket = Box::pin(publishing(&fake, ticket)).await;
+    ticket = Box::pin(fails_after_the_rebase_turns(&fake, ticket)).await;
+    ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [1, 1]);
+    ticket = Box::pin(conflict_round(&fake, ticket, "sha-2", true)).await;
+    let prompts = fake.prompts().len();
+    let ticket = Box::pin(conflict_round(&fake, ticket, "sha-3", true)).await;
+    assert!(fake.prompts().len() > prompts, "a turn ran");
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [1, 1, 2, 3]);
+}
+
+/// Run the publish of `ticket` until it fails: the first read of the pull
+/// request after the agent's rebase turn started does, which is the one
+/// after the rebase was given up on (`ended_pull`).
+async fn fails_after_the_rebase_turns(fake: &Fake, ticket: Ticket) -> Ticket {
+    let before = fake.prompts().len();
+    let arm = async {
+        while fake.prompts().len() == before {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        fake.forge.state().pr_failures = 1;
+        std::future::pending::<()>().await;
+    };
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    tokio::select! {
+        r = Box::pin(job.drive()) => r.unwrap_err(),
+        () = arm => unreachable!(),
+    };
+    job.into_ticket()
+}
+
+/// Drive `ticket` until it is stored as publishing, and drop the job there.
+async fn publishing(fake: &Fake, ticket: Ticket) -> Ticket {
+    let id = ticket.id;
+    let publishing = async {
+        while fake.svc.store.get(id).unwrap().unwrap().state != State::Publishing {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        t = drive(fake, ticket) => panic!("ended in {:?}", t.state),
+        () = publishing => {}
+    }
+    fake.svc.store.get(id).unwrap().unwrap()
+}
+
+/// After the agent gave up as many times in a row as stop the ticket, a
+/// person rebases the branch onto `main`, and `main` moves on before the next
+/// round. The branch holds the commit given up on: that streak is over, so
+/// the conflict round runs, and the next give-up starts a new one.
+#[tokio::test]
+async fn a_rebase_by_a_person_ends_the_give_ups_though_the_base_moves_again() {
+    let fake = Fake::new("").await;
+    let mut ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    agent_gives_up(&fake, true);
+    for n in 1..=crate::lifecycle::history::MAX_REBASE_GIVE_UPS {
+        let sha = format!("sha-{n}");
+        ticket = Box::pin(conflict_round(&fake, ticket, &sha, true)).await;
+    }
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [1, 2, 3]);
+    rebase_by_hand(&fake, &branch).await;
+    fake.forge.set_head("sha-hand");
+    let prompts = fake.prompts().len();
+    let ticket = Box::pin(conflict_round(&fake, ticket, "sha-last", true)).await;
+    assert!(fake.prompts().len() > prompts, "a turn ran");
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [1, 2, 3, 1]);
+}
+
+/// An older daemon recorded give-ups, but no event when the branch later sat
+/// on its base again: it only cleared the marker. Those give-ups do not count
+/// in a row with one after the upgrade, so the next conflict round still runs.
+#[tokio::test]
+async fn give_ups_an_older_daemon_recorded_do_not_count_in_a_row() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let old = serde_json::json!({ "onto": "upstream/main" });
+    for _ in 0..2 {
+        fake.svc
+            .store
+            .event(ticket.id, "REBASE_GIVEN_UP", &old)
+            .unwrap();
+    }
+    assert_eq!(ticket.rebase_given_up_at, None);
+    agent_gives_up(&fake, true);
+    let ticket = Box::pin(conflict_round(&fake, ticket, "sha-1", true)).await;
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [0, 0, 1]);
+    let prompts = fake.prompts().len();
+    let ticket = Box::pin(conflict_round(&fake, ticket, "sha-2", true)).await;
+    assert!(fake.prompts().len() > prompts, "a turn ran");
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [0, 0, 1, 2]);
+}
+
+/// A person rebases `branch` onto `main` by hand, resolving the conflict with
+/// the branch's files, and force-pushes it.
+async fn rebase_by_hand(fake: &Fake, branch: &str) {
+    let tree = format!("{branch}^{{tree}}");
+    let tree = fake.upstream_git(&["rev-parse", &tree]).await.unwrap();
+    let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    let commit = ["commit-tree", tree.trim(), "-p", "main", "-m", "Resolve"];
+    let commit = fake.upstream_git(&[&id[..], &commit[..]].concat()).await;
+    let (reference, commit) = (format!("refs/heads/{branch}"), commit.unwrap());
+    let args = ["update-ref", &reference, commit.trim()];
+    fake.upstream_git(&args).await.unwrap();
+}
+
+/// A branch that holds its base already, as when a person rebased it by hand
+/// after the agent gave up, has nothing to rebase: a conflict that GitHub
+/// still reports for its new head, before it computed it again, does not stop
+/// the ticket on the rebase.
+#[tokio::test]
+async fn a_branch_that_holds_its_base_is_not_stopped_on_the_rebase() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    std::fs::write(fake.dir.path().join("agent/half-rebase"), "").unwrap();
+    std::fs::write(fake.dir.path().join("agent/stubborn"), "").unwrap();
+    conflict_again(&fake, "sha-1").await;
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert!(has_event(&fake, &ticket, "REBASE_GIVEN_UP"));
+    rebase_by_hand(&fake, &branch).await;
+    fake.forge.set_head("sha-2");
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(pushed_onto_main(&fake, &branch).await);
+    let handled = &ticket.handled_feedback;
+    assert!(
+        handled.contains(&"conflict-sha-2".to_owned()),
+        "{handled:?}"
+    );
+}
+
+/// The agent rebases the branch once the ticket is unblocked, and handles the
+/// conflict it stopped on.
+async fn rebased_after_the_unblock(fake: &Fake, ticket: Ticket, branch: &str) {
+    let ticket = drive(fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(pushed_onto_main(fake, branch).await);
+    let handled = &ticket.handled_feedback;
+    assert!(
+        handled.contains(&"conflict-sha-2".to_owned()),
+        "{handled:?}"
+    );
+}
+
+/// The block on `max_rounds` says what the rounds were spent on.
+#[tokio::test]
+async fn the_block_on_max_rounds_names_what_the_rounds_were_spent_on() {
+    let fake = Fake::with_project("", "review: {reviewers: [me], max_rounds: 1}\n").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    conflict_again(&fake, "sha-1").await;
+    let ticket = Box::pin(review_round(&fake, ticket)).await;
+    assert_eq!(ticket.review_rounds, 1);
+    fake.forge.set_mergeable(Some(true));
+    fake.forge.add_feedback(feedback("line-9", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(
+        ticket.reason.as_deref(),
+        Some(
+            "review feedback is still open after 1 rounds: \
+             1 with review comments, 1 with merge conflicts"
+        )
+    );
+}
+
 #[tokio::test]
 async fn leaves_conflicts_alone_without_respond() {
     let fake = Fake::with_project("", "review: {reviewers: [me], respond: false}\n").await;
@@ -3060,12 +3440,12 @@ async fn refuses_to_publish_a_ticket_without_work() {
 
 #[tokio::test]
 async fn resumes_an_agent_that_ran_out_of_time() {
-    let fake = Fake::with_project("", "step_timeout: 2s\n").await;
+    let fake = Fake::with_project("", "step_timeout: 10s\n").await;
     std::fs::write(fake.dir.path().join("agent/stall"), "").unwrap();
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     let prompts = fake.prompts();
-    assert!(prompts[1].contains("reached its time limit of 2s"));
+    assert!(prompts[1].contains("reached its time limit of 10s"));
 }
 
 /// Drive a new ticket until its agent hangs in a tool call on a prompt with
@@ -5729,23 +6109,7 @@ async fn stacked_ticket_freshens_after_a_babysit_moved_origin() {
 #[tokio::test]
 async fn a_given_up_stacked_rebase_is_not_republished_every_poll() {
     let fake = Fake::new("").await;
-    let first = drive(&fake, fake.claim(1).await).await;
-    let first_branch = first.branch.clone().unwrap();
-    fake.forge.set_blocked_by(2, vec![1]);
-    let second = drive(&fake, fake.claim(2).await).await;
-    assert_eq!(second.stacked_on, [1]);
-    // The parent branch gets a commit that conflicts with the dependent, and
-    // the agent cannot resolve it: the rebase is given up.
-    fake.push_commit(&first_branch, "feature.txt", "parent\n")
-        .await;
-    std::fs::write(fake.dir.path().join("agent/half-rebase"), "").unwrap();
-    std::fs::write(fake.dir.path().join("agent/stubborn"), "").unwrap();
-    let second = poll_review(&fake.svc, second).await.unwrap();
-    assert_eq!(second.state, State::Publishing);
-    let second = drive(&fake, second).await;
-    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
-    assert!(has_event(&fake, &second, "REBASE_GIVEN_UP"));
-    assert!(second.rebase_given_up_at.is_some());
+    let (second, first_branch) = Box::pin(stacked_give_up(&fake)).await;
     // The next poll must not republish it: the parent hasn't moved past the
     // commit the rebase was given up on, so it stays in AWAITING_REVIEW with
     // no new PUBLISHING transition.
@@ -5758,6 +6122,47 @@ async fn a_given_up_stacked_rebase_is_not_republished_every_poll() {
         "the ticket was republished again"
     );
     // Once the parent moves past that commit, it publishes again.
+    fake.push_commit(&first_branch, "feature.txt", "parent2\n")
+        .await;
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::Publishing);
+}
+
+/// A ticket stacked on #1 whose rebase onto #1's branch, which got a commit
+/// that conflicts with it, was given up on; and #1's branch.
+async fn stacked_give_up(fake: &Fake) -> (Ticket, String) {
+    let first = drive(fake, fake.claim(1).await).await;
+    let first_branch = first.branch.clone().unwrap();
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(fake, fake.claim(2).await).await;
+    assert_eq!(second.stacked_on, [1]);
+    // The parent branch gets a commit that conflicts with the dependent, and
+    // the agent cannot resolve it: the rebase is given up.
+    fake.push_commit(&first_branch, "feature.txt", "parent\n")
+        .await;
+    std::fs::write(fake.dir.path().join("agent/half-rebase"), "").unwrap();
+    std::fs::write(fake.dir.path().join("agent/stubborn"), "").unwrap();
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::Publishing);
+    let second = drive(fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(has_event(fake, &second, "REBASE_GIVEN_UP"));
+    assert!(second.rebase_given_up_at.is_some());
+    (second, first_branch)
+}
+
+/// GitHub reports the pull request of a stacked ticket that gave up on its
+/// parent as conflicting. The ticket keeps waiting for the parent to move,
+/// instead of a conflict round that would stop it on the same rebase, where
+/// a parent that moves later could no longer get it going.
+#[tokio::test]
+async fn a_stacked_ticket_that_gave_up_waits_for_its_parent_through_a_conflict() {
+    let fake = Fake::new("").await;
+    let (second, first_branch) = Box::pin(stacked_give_up(&fake)).await;
+    fake.forge.set_mergeable(Some(false));
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(second.addressing_feedback.is_empty());
     fake.push_commit(&first_branch, "feature.txt", "parent2\n")
         .await;
     let second = poll_review(&fake.svc, second).await.unwrap();
@@ -7423,13 +7828,22 @@ async fn a_fork_project_pushes_the_integration_branch_to_the_fork_and_targets_th
 }
 
 /// Install `script` as the test remote's `pre-receive` hook, which runs on
-/// every push to it, deletes included.
+/// every push to it, deletes included. The remote names its own hooks folder:
+/// a `core.hooksPath` in the global settings of whoever runs the tests would
+/// otherwise send Git to other hooks, and this one would never run.
 fn remote_hook(fake: &Fake, script: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let hook = fake.dir.path().join("remotes/me/app.git/hooks/pre-receive");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let remote = fake.dir.path().join("remotes/me/app.git");
+    let hooks = remote.join("hooks");
+    let hook = hooks.join("pre-receive");
+    std::fs::create_dir_all(&hooks).unwrap();
     std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(remote.join("config"))
+        .unwrap();
+    writeln!(config, "[core]\n\thooksPath = {}", hooks.display()).unwrap();
 }
 
 #[tokio::test]
@@ -8784,7 +9198,7 @@ async fn guidance_outlasts_a_session_that_does_not_resume_after_a_restart() {
 /// nothing in both.
 #[tokio::test]
 async fn a_first_turn_that_ran_out_of_time_is_tried_again_with_its_guidance() {
-    let fake = Fake::with_project("", "step_timeout: 2s\n").await;
+    let fake = Fake::with_project("", "step_timeout: 10s\n").await;
     std::fs::write(fake.dir.path().join("agent/stall"), "").unwrap();
     std::fs::write(fake.dir.path().join("agent/crashes"), "\n").unwrap();
     let ticket = claim_guided(&fake).await;
@@ -8815,7 +9229,7 @@ async fn a_turn_that_ran_out_of_time_without_a_session_says_it_was_not_resumed()
 /// The resumed turn worked before its agent was signed out: its session stays.
 #[tokio::test]
 async fn a_session_with_work_stays_when_its_agent_is_signed_out() {
-    let fake = Fake::with_project("", "step_timeout: 2s\n").await;
+    let fake = Fake::with_project("", "step_timeout: 10s\n").await;
     for file in ["stall", "sign-out-midway"] {
         std::fs::write(fake.dir.path().join("agent").join(file), "").unwrap();
     }

@@ -31,6 +31,24 @@ pub(super) fn names(numbers: &[u64]) -> String {
 /// is pushed as it is and the conflict is left to the pull request.
 pub const MAX_REBASE_TURNS: u32 = 2;
 
+/// Times in a row the agent may give up rebasing the branch, each time on a
+/// base that moved since, before a round that only asks for a rebase stops
+/// the ticket (`Job::rebase_spent`).
+pub const MAX_REBASE_GIVE_UPS: usize = 3;
+
+/// The event saved when a rebase is given up on. Its `in_a_row` says how
+/// many times the agent gave up since the branch last sat on its base.
+const GIVEN_UP: &str = "REBASE_GIVEN_UP";
+
+/// The `in_a_row` of a `REBASE_GIVEN_UP` payload: one when an older daemon
+/// saved the event without it.
+fn in_a_row(payload: &serde_json::Value) -> usize {
+    payload["in_a_row"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(1)
+}
+
 /// The commit of its one parent that a stacked ticket's branch was put on.
 const PARENT_TIP: &str = "PARENT_TIP";
 
@@ -92,17 +110,96 @@ impl Job<'_> {
         Ok(true)
     }
 
+    /// Whether the agent spent its tries at rebasing the branch, which the
+    /// last push gave up on: the base and why, when it did. It did when the
+    /// base is still at the commit it gave up on (`rebase_given_up_at`), or
+    /// when it gave up [`MAX_REBASE_GIVE_UPS`] times in a row on a base that
+    /// kept moving. Not when the branch holds the base already, as when a
+    /// person merged it in: there is nothing to rebase, and GitHub has not
+    /// yet told that the new head merges. Fetches the base.
+    pub(super) async fn rebase_spent(&self) -> Result<Option<(String, String)>> {
+        let Some(at) = self.ticket.rebase_given_up_at.clone() else {
+            return Ok(None);
+        };
+        let base = self.freshen_base().await?;
+        let worktree = self.worktree()?;
+        let ws = &self.svc.workspace;
+        let now = ws.resolve(&worktree, &base).await?;
+        if ws.contains(&worktree, &now).await? {
+            return Ok(None);
+        }
+        // The branch holds the commit given up on, as when a person rebased
+        // it since: that give-up is over, whatever the base did after.
+        if ws.contains(&worktree, &at).await? {
+            return Ok(None);
+        }
+        if now == at {
+            let why = format!(
+                "the agent gave up after {MAX_REBASE_TURNS} turns, and `{base}` has not moved since"
+            );
+            return Ok(Some((base, why)));
+        }
+        let give_ups = self.give_ups_in_a_row()?;
+        if give_ups < MAX_REBASE_GIVE_UPS {
+            return Ok(None);
+        }
+        let why = format!("the agent gave up {give_ups} times in a row while `{base}` moved");
+        Ok(Some((base, why)))
+    }
+
+    /// How many times in a row the agent gave up rebasing the branch, as the
+    /// last `REBASE_GIVEN_UP` says (`in_a_row`). One for an event of an older
+    /// daemon, which did not count, and none without an event.
+    fn give_ups_in_a_row(&self) -> Result<usize> {
+        let last = self.svc.store.last_event(self.ticket.id, GIVEN_UP)?;
+        Ok(last.map_or(0, |e| in_a_row(&e.payload)))
+    }
+
     /// Stop rebasing the branch onto `base`, whose conflicts the agent did not
     /// solve, and remember the commit we gave up on so a stacked ticket is not
     /// republished for the same conflict. The fork point stays set for the next
     /// try, but only until the base contains it (`fork_point_for`), which also
-    /// drops this give-up.
+    /// drops this give-up. The marker and the event are saved together.
     async fn push_as_it_is(&mut self, worktree: &Path, base: &str) -> Result<()> {
         self.log(&format!(
             "the branch still conflicts with {base}; pushing it as it is"
         ));
-        self.record_given_up(worktree, base).await?;
-        self.event("REBASE_GIVEN_UP", &json!({ "onto": base }))
+        let in_a_row = self.next_give_up(worktree).await?;
+        let at = self.svc.workspace.resolve(worktree, base).await?;
+        self.ticket.rebase_given_up_at = Some(at);
+        let run = self.step.map(|(run, step)| (run, Some(step)));
+        let payload = json!({ "onto": base, "in_a_row": in_a_row });
+        self.svc
+            .store
+            .save_with_event(&mut self.ticket, run, GIVEN_UP, &payload)
+    }
+
+    /// How many times in a row the agent gave up, with the give-up that is
+    /// being recorded. One more than the last time while the marker of that
+    /// give-up is still there, else one. Every path that ends a streak clears
+    /// the marker: the branch sitting on its base again, a retarget, an
+    /// unblock (also through `amaru publish`); and a branch that holds the
+    /// commit given up on, as after a person's rebase, ends it too. A publish
+    /// tried again before its push went through gives up on the same push:
+    /// the count stays where it was.
+    async fn next_give_up(&self, worktree: &Path) -> Result<usize> {
+        let Some(at) = self.ticket.rebase_given_up_at.as_deref() else {
+            return Ok(1);
+        };
+        if self.svc.workspace.contains(worktree, at).await? {
+            return Ok(1);
+        }
+        let store = &self.svc.store;
+        let Some(last) = store.last_event(self.ticket.id, GIVEN_UP)? else {
+            return Ok(1);
+        };
+        let pushed = store.last_event(self.ticket.id, "BRANCH_PUSHED")?;
+        let n = in_a_row(&last.payload);
+        Ok(if pushed.is_some_and(|p| p.id > last.id) {
+            n + 1
+        } else {
+            n
+        })
     }
 
     /// Before a stacked ticket is rebased: it drops its merged parents first,
@@ -521,6 +618,9 @@ impl Job<'_> {
         let old = self.ticket.base.replace(base.clone());
         self.ticket.unstack();
         self.ticket.rebase_turns = 0;
+        // A give-up on the old base says nothing about the new one, and the
+        // next one on it starts a new streak.
+        self.ticket.rebase_given_up_at = None;
         self.ticket.fork_point = fork;
         // Saved with the new base, so the parent's branch is never seen as
         // free while the pull request still targets it on the forge.
@@ -569,17 +669,10 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// Remember the base commit a rebase was just given up on, so a stacked
-    /// ticket is not republished for the same conflict until the base moves.
-    async fn record_given_up(&mut self, worktree: &Path, base: &str) -> Result<()> {
-        let at = self.svc.workspace.resolve(worktree, base).await?;
-        if self.ticket.rebase_given_up_at.as_deref() != Some(at.as_str()) {
-            self.ticket.rebase_given_up_at = Some(at);
-            self.save()?;
-        }
-        Ok(())
-    }
-
+    /// Forget the base commit a rebase was given up on, once the branch sits
+    /// on its base again (the daemon or the agent rebased it, or a person did)
+    /// or the give-up turns out to say nothing about a real conflict. The next
+    /// give-up then starts a new streak (`push_as_it_is`).
     fn clear_given_up(&mut self) -> Result<()> {
         if self.ticket.rebase_given_up_at.take().is_some() {
             self.save()?;

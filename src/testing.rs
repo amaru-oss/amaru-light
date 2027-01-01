@@ -46,7 +46,7 @@ fi
 if [ -f "$dir/stall" ]; then
   rm "$dir/stall"
   echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
-  sleep 30
+  sleep 120
 fi
 # Runs a tool, and is signed out then.
 if [ -f "$dir/sign-out-midway" ]; then
@@ -60,7 +60,7 @@ if [ -f "$dir/hang-on" ] && printf '%s' "$prompt" | grep -qF -- "$(cat "$dir/han
   rm "$dir/hang-on"
   echo '{"type":"system","subtype":"init","session_id":"sess-hung"}'
   echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}}]}}'
-  sleep 30
+  sleep 120
 fi
 while [ -f "$dir/hold" ]; do sleep 0.1; done
 # As many turns as `crashes` has lines end before the agent does anything.
@@ -310,8 +310,9 @@ pub struct PrState {
     pub mergeable: Option<bool>,
     /// Where the pull request was opened, for those Amaru opened.
     pub target: Option<Target>,
-    /// The head commit when it merged, as GitHub keeps naming it after the
-    /// branch moves on or goes. `None` reads as `abc`.
+    /// The head commit: the one it merged at, as GitHub keeps naming it after
+    /// the branch moves on or goes, or the one a test pushed
+    /// (`FakeForge::set_head`). `None` reads as `abc`.
     pub merged_head: Option<String>,
 }
 
@@ -586,6 +587,11 @@ impl FakeForge {
     pub fn set_mergeable(&self, mergeable: Option<bool>) {
         let index = self.latest();
         self.state().pr_states[index].mergeable = mergeable;
+    }
+    /// Name the head commit of the latest pull request, as a push moves it.
+    pub fn set_head(&self, sha: &str) {
+        let index = self.latest();
+        self.state().pr_states[index].merged_head = Some(sha.into());
     }
     /// Add a pre-existing pull request the forge knows about, as though
     /// someone else opened it.
