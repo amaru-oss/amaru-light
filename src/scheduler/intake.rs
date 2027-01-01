@@ -263,8 +263,8 @@ impl Scheduler {
     }
 
     /// Claim up to `budget` issues that can start now, best ranked first.
-    /// True when the budget ran out before the list did: what is left may
-    /// still start.
+    /// True when the budget ran out before the list did, or the claims could
+    /// not be listed: what is left may still start.
     async fn claim_ready(
         &self,
         project: &ProjectSettings,
@@ -289,7 +289,9 @@ impl Scheduler {
                 }
             }
         }
-        Ok(!issues.as_slice().is_empty())
+        // Without the claims no issue could start: what is left may start at a
+        // poll that lists them, as with a failed list of the issues.
+        Ok(!issues.as_slice().is_empty() || matches!(claims, Claims::Failed))
     }
 
     /// Claim one issue if it can start, and say whether it was claimed.

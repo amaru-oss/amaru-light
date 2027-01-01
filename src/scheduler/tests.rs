@@ -3795,6 +3795,24 @@ async fn a_failed_listing_does_not_end_a_milestone_drain() {
     assert!(!scheduler.drained().unwrap());
 }
 
+/// The claims cannot be listed: no issue of the milestone starts this poll,
+/// and the drain waits for one that lists them instead of ending.
+#[tokio::test]
+async fn a_failed_claims_list_does_not_end_a_milestone_drain() {
+    let fake = Fake::with_project("", SHARED).await;
+    fake.forge
+        .update_issue(1, |i| i.milestone = Some("M1".into()));
+    fake.forge.state().claims_error = Some("gh: Bad Gateway (HTTP 502)".into());
+    let intake = Intake::Milestone {
+        repo: "me/app".into(),
+        milestone: "M1".into(),
+    };
+    let scheduler = scheduler(&fake, intake);
+    scheduler.claim_new().await.unwrap();
+    assert!(claimed(&fake).is_empty());
+    assert!(!scheduler.drained().unwrap());
+}
+
 /// A second project `repo` with the same agent and intake as `me/app`.
 pub(super) fn add_project(scheduler: &Arc<Scheduler>, repo: &str, agent: &str) {
     let project = serde_json::json!({

@@ -474,6 +474,8 @@ pub struct ForgeState {
     pub retarget_error: Option<String>,
     /// The claims in each repository, by lowercase repository and name.
     pub claims: std::collections::BTreeMap<(String, String), Claim>,
+    /// The error listing the claims fails with, as when GitHub answers 502.
+    pub claims_error: Option<String>,
     /// The claim calls made, as `create <repo> <name>`, `list <repo>`,
     /// `read <repo> <name>` and `release <repo> <name>`.
     pub claim_calls: Vec<String>,
@@ -1391,6 +1393,9 @@ impl Forge for FakeForge {
         let mut state = self.state();
         state.connected()?;
         state.claim_calls.push(format!("list {repo}"));
+        if let Some(error) = &state.claims_error {
+            bail!("{error}");
+        }
         let repo = repo.to_lowercase();
         let held = state.claims.keys().filter(|(r, _)| *r == repo);
         Ok(held.map(|(_, name)| name.clone()).collect())
