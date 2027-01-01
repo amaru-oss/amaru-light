@@ -213,6 +213,15 @@ export function describe(e: TicketEvent, zone: string): EventView {
         'state',
         `Promoted upstream: pull request #${str(p.upstream_pr)} replaces the fork's #${str(p.fork_pr)}${p.upstream_issue != null ? `, for issue #${str(p.upstream_issue)}` : ''}`,
       )
+    case 'FORK_PR_MERGED':
+      return v(
+        'bad',
+        `Pull request ${str(p.repo)}#${str(p.pr)} was merged inside the fork, which takes nothing upstream: press Promote, and reset the fork's base branch to upstream's`,
+      )
+    case 'FORK_PR_NOT_CLOSED':
+      return v('bad', `Could not close the fork's pull request ${str(p.pr)}: it is still open`, {
+        detail: str(p.error) || undefined,
+      })
     case 'WAITING_FOR_SLOT': {
       if (typeof p.position === 'number' && typeof p.waiting === 'number') {
         const holders = Array.isArray(p.holders) ? p.holders.map(str) : []

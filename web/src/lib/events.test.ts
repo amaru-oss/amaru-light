@@ -671,3 +671,13 @@ it('reads the switch to the fork and the promotion', () => {
   )
   expect(upstream.text).toBe("Promoted upstream: pull request #30 replaces the fork's #12")
 })
+
+it('reads a merge inside the fork and a fork pull request left open', () => {
+  const merged = describe(event('FORK_PR_MERGED', { repo: 'bot/app', pr: 12 }))
+  expect(merged.tone).toBe('bad')
+  expect(merged.text).toContain('bot/app#12 was merged inside the fork')
+  const open = describe(event('FORK_PR_NOT_CLOSED', { pr: 'bot/app#12', error: 'HTTP 502' }))
+  expect(open.tone).toBe('bad')
+  expect(open.text).toBe("Could not close the fork's pull request bot/app#12: it is still open")
+  expect(open.detail).toBe('HTTP 502')
+})
