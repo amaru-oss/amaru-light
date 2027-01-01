@@ -158,17 +158,20 @@ pub fn stopped_in(svc: &Services, ticket: &Ticket) -> Result<Option<State>> {
 }
 
 /// The system step a cancelled run stopped at, when a new run can go on there.
-/// A run stopped at an approval, or at `promote` before the upstream pull
-/// request opened, goes on at the review wait before it: a new run has none
-/// of the approved drafts, so Promote is pressed again. Once the upstream pull
-/// request is open, `promote` only finishes what it started.
+/// A run stopped at an approval right after a review wait goes on at that
+/// wait. A run cancelled anywhere after Promote was pressed, before the
+/// upstream pull request opened (while the drafts are written, wait for
+/// approval or are promoted), goes on at the review wait where it was
+/// pressed: a new run has none of the drafts, so Promote is pressed again.
+/// Once the upstream pull request is open, `promote` only finishes what it
+/// started.
 fn stopped_at<'g>(graph: &'g Graph, steps: &[StepRun], promoted: bool) -> Option<&'g Node> {
     let stopped = steps
         .iter()
         .filter(|s| s.status == StepStatus::Cancelled || closed_review(graph, s))
         .max_by_key(|s| s.id)?;
-    if action(graph, &stopped.node) == Some(SystemAction::Promote) && !promoted {
-        return last_review_wait(graph, steps, stopped);
+    if !promoted && let Some(wait) = promoting(graph, steps, stopped) {
+        return Some(wait);
     }
     if matches!(graph.node(&stopped.node)?.kind, NodeKind::Human(_)) {
         return review_before(graph, steps, stopped);
@@ -187,17 +190,16 @@ fn stopped_at<'g>(graph: &'g Graph, steps: &[StepRun], promoted: bool) -> Option
     }
 }
 
-/// The last review wait before `stopped`: where Promote was pressed.
-fn last_review_wait<'g>(
-    graph: &'g Graph,
-    steps: &[StepRun],
-    stopped: &StepRun,
-) -> Option<&'g Node> {
+/// The review wait where Promote was pressed, if the last review wait that
+/// ended before `stopped` ended with it.
+fn promoting<'g>(graph: &'g Graph, steps: &[StepRun], stopped: &StepRun) -> Option<&'g Node> {
+    let promote = json!(ReviewEnd::Promote.result());
     let waited = |s: &&StepRun| {
         s.id < stopped.id && action(graph, &s.node) == Some(SystemAction::AwaitReview)
     };
     let wait = steps.iter().filter(waited).max_by_key(|s| s.id)?;
-    graph.node(&wait.node)
+    let pressed = wait.outcome.as_ref()?.outputs.get("result") == Some(&promote);
+    graph.node(&wait.node).filter(|_| pressed)
 }
 
 /// The review wait right before `stopped`, if the step before it is one.

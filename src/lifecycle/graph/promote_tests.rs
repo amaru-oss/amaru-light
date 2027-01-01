@@ -692,33 +692,67 @@ async fn retried_after_its_upstream_pull_request_closed_works_in_the_fork() {
     assert!(actions::promote(&fake.svc, ticket.id, "me").is_ok());
 }
 
-/// Promote fails on a GitHub error before the upstream pull request opens, and
-/// a person cancels the ticket, then retries it: the new run has none of the
-/// approved drafts, so it goes back to the review wait, and Promote works
-/// from there.
-#[tokio::test]
-async fn cancelled_during_promote_and_retried_can_be_promoted_again() {
-    let fake = fork_first().await;
-    let ticket = to_approval(&fake, &in_review(&fake).await).await;
-    fake.forge.state().fail_once.push("open_pr");
-    let id = request(&fake, &ticket).id;
-    answer(&fake.svc, id, &json!({"approved": true}), "me")
-        .await
-        .unwrap();
-    let mut job = crate::lifecycle::Job::new(&fake.svc, stored(&fake, &ticket), None).unwrap();
-    assert!(
-        job.drive().await.is_err(),
-        "the upstream pull request fails"
-    );
-    assert!(!stored(&fake, &ticket).promoted());
+/// Where a ticket is cancelled after Promote was pressed.
+#[derive(Clone, Copy, Debug)]
+enum CancelAt {
+    /// Before the drafting step ran.
+    Drafting,
+    /// While the drafts wait for approval.
+    Approval,
+    /// In `promote`, after a GitHub error before the upstream pull request.
+    Promote,
+}
+
+/// Press Promote and drive the ticket to `at`, then cancel it.
+async fn cancelled_at(fake: &Fake, ticket: &Ticket, at: CancelAt) {
+    if let CancelAt::Drafting = at {
+        actions::promote(&fake.svc, ticket.id, "me").unwrap();
+    } else {
+        let ticket = to_approval(fake, ticket).await;
+        if let CancelAt::Promote = at {
+            fake.forge.state().fail_once.push("open_pr");
+            let id = request(fake, &ticket).id;
+            let yes = json!({"approved": true});
+            answer(&fake.svc, id, &yes, "me").await.unwrap();
+            let stored = stored(fake, &ticket);
+            let mut job = crate::lifecycle::Job::new(&fake.svc, stored, None).unwrap();
+            assert!(
+                job.drive().await.is_err(),
+                "the upstream pull request fails"
+            );
+        }
+    }
+    assert!(!stored(fake, ticket).promoted());
     actions::cancel(&fake.svc, ticket.id).await.unwrap();
-    let ticket = actions::retry(&fake.svc, ticket.id).await.unwrap();
-    let ticket = fake.drive(ticket).await;
-    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
-    assert_eq!(ticket.pr(), pr("bot/app", 100));
-    let ticket = approve(&fake, &to_approval(&fake, &ticket).await).await;
-    assert!(ticket.promoted(), "{:?}", ticket.reason);
-    assert_eq!(ticket.pr(), pr("me/app", 101));
+}
+
+/// A ticket cancelled anywhere after Promote was pressed, before the upstream
+/// pull request opened, and retried: the new run has none of the drafts, so
+/// it goes back to the review wait, with no new work on the issue, and
+/// Promote works from there.
+#[tokio::test]
+async fn cancelled_after_promote_and_retried_can_be_promoted_again() {
+    for at in [CancelAt::Drafting, CancelAt::Approval, CancelAt::Promote] {
+        let fake = fork_first().await;
+        let ticket = in_review(&fake).await;
+        cancelled_at(&fake, &ticket, at).await;
+        let before = fake.prompts().len();
+        let ticket = actions::retry(&fake.svc, ticket.id).await.unwrap();
+        let ticket = fake.drive(ticket).await;
+        assert_eq!(
+            ticket.state,
+            State::AwaitingReview,
+            "{at:?}: {:?}",
+            ticket.reason
+        );
+        assert_eq!(ticket.pr(), pr("bot/app", 100), "{at:?}");
+        let implemented = fake.prompts()[before..]
+            .iter()
+            .any(|p| p.contains("Implement this issue completely"));
+        assert!(!implemented, "{at:?}: the work starts over");
+        let ticket = approve(&fake, &to_approval(&fake, &ticket).await).await;
+        assert!(ticket.promoted(), "{at:?}: {:?}", ticket.reason);
+    }
 }
 
 /// A fork whose base branch has commits upstream lacks (a pull request merged
