@@ -242,6 +242,7 @@ fn to_pull(raw: &Value) -> Result<Pull> {
             .map(|l| text(&l["name"]))
             .collect(),
         base_ref: text(&raw["base"]["ref"]),
+        head_ref: text(&raw["head"]["ref"]),
         head_sha: text(&raw["head"]["sha"]),
         created_at: text(&raw["created_at"]),
         requested_reviewers: requested_reviewers(raw),

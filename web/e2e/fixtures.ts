@@ -39,6 +39,7 @@ import type {
   WanakuInventory,
 } from '@/lib/api/types'
 import type {
+  DispatchRule,
   Mapping,
   Run,
   RunDetail,
@@ -945,6 +946,40 @@ const mappings: Mapping[] = [
   { item: 'issue', label: 'design-first', workflow_id: 'review-then-ship' },
   { item: 'pull_request', label: 'security', workflow_id: 'pr-security' },
   { item: 'broken_build', label: 'Nightly', workflow_id: 'report-nightly' },
+]
+
+/** The project's dispatch rules: one of each action, the last one disabled. */
+const dispatchRules: DispatchRule[] = [
+  {
+    id: 1,
+    event: 'opened',
+    label: null,
+    authors: ['renovate-bot'],
+    include_drafts: false,
+    base: 'main',
+    action: 'babysit',
+    enabled: true,
+  },
+  {
+    id: 2,
+    event: 'labeled',
+    label: 'amaru-adopt',
+    authors: [],
+    include_drafts: true,
+    base: null,
+    action: 'takeover',
+    enabled: true,
+  },
+  {
+    id: 3,
+    event: 'pushed',
+    label: 'do-not-touch',
+    authors: ['octo-dev', 'example-user'],
+    include_drafts: false,
+    base: null,
+    action: 'ignore',
+    enabled: false,
+  },
 ]
 
 // Ticket 1 runs a workflow that waits for an approval.
@@ -2122,6 +2157,7 @@ export const ANSWERS: Record<string, Answer> = {
   ...Object.fromEntries(cronJobs.map((j) => [`/api/cron/${j.id}`, j])),
   '/api/cron/1/logs': cronLogs,
   '/api/projects/workflows': mappings,
+  '/api/projects/dispatch-rules': dispatchRules,
   // Each ticket; its events only on the first fetch (limit without after),
   // polling fetches return an empty page.
   ...Object.fromEntries(

@@ -3,7 +3,7 @@
 use super::{call, delete, get, patch, post, put};
 use crate::{testing::Fake, web::router};
 use axum::{Router, http::StatusCode};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 fn line(agent: &str) -> String {
@@ -356,4 +356,69 @@ async fn the_chosen_workflow_runs_when_the_scheduler_starts_the_ticket_at_once()
     let ticket = ticket.unwrap().unwrap();
     let state = crate::ticket::State::AwaitingReview;
     assert_eq!(ticket.state, state, "{:?}", ticket.reason);
+}
+
+const RULES: &str = "/api/projects/dispatch-rules";
+
+#[tokio::test]
+async fn saves_the_dispatch_rules_of_a_project() {
+    let (_fake, app) = app().await;
+    let (status, listed) = call(&app, get(&format!("{RULES}?repo=me/app"))).await;
+    assert_eq!((status, listed), (StatusCode::OK, json!([])));
+    let body = json!({"repo": "me/app", "rules": [
+        {"event": "opened", "authors": ["renovate-bot"], "action": "babysit"},
+        {"event": "labeled", "label": "amaru-adopt", "action": "takeover", "enabled": false},
+    ]});
+    let (status, saved) = call(&app, put(RULES, &body.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved[0]["authors"], json!(["renovate-bot"]));
+    assert_eq!(saved[1]["label"], "amaru-adopt");
+    assert_eq!(saved[1]["enabled"], false);
+    assert!(saved[0]["id"].is_i64());
+    let (_, listed) = call(&app, get(&format!("{RULES}?repo=me/app"))).await;
+    assert_eq!(listed, saved);
+}
+
+#[tokio::test]
+async fn refuses_dispatch_rules_that_cannot_match() {
+    let (fake, app) = app().await;
+    let refused = |body: Value| {
+        let app = app.clone();
+        async move { call(&app, put(RULES, &body.to_string())).await }
+    };
+    let (status, body) = refused(json!({"repo": "me/app", "rules": [
+        {"event": "labeled", "action": "takeover"},
+    ]}))
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"].as_str().unwrap().contains("label"), "{body}");
+    let unknown = json!({"repo": "me/app", "rules": [{"event": "opened", "action": "merge"}]});
+    assert_eq!(refused(unknown).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let closed = json!({"repo": "me/app", "rules": [{"event": "closed", "action": "ignore"}]});
+    assert_eq!(refused(closed).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let elsewhere = json!({"repo": "no/pe", "rules": []});
+    assert_eq!(refused(elsewhere).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(fake.svc.store.dispatch_rules("me/app").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn guards_the_dispatch_rules() {
+    let fake = Fake::new("").await;
+    let body = r#"{"repo":"me/app","rules":[{"event":"opened","action":"babysit"}]}"#;
+    let bare = || {
+        axum::http::Request::put(RULES)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap()
+    };
+    let open = router(Arc::clone(&fake.svc), None);
+    assert_eq!(call(&open, bare()).await.0, StatusCode::FORBIDDEN);
+    let locked = router(Arc::clone(&fake.svc), Some("s3cret".into()));
+    let (status, _) = call(&locked, get(&format!("{RULES}?repo=me/app"))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        call(&locked, put(RULES, body)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(fake.svc.store.dispatch_rules("me/app").unwrap().is_empty());
 }

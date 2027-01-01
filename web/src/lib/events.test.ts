@@ -656,3 +656,12 @@ it('reads build output freed, or not', () => {
   expect(failed.tone).toBe('bad')
   expect(failed.detail).toBe('exit 3')
 })
+
+it('says which event a dispatch rule adopted a pull request on', () => {
+  const v = describe(event('DISPATCHED', { rule_id: 3, event: 'labeled', label: 'amaru-adopt' }))
+  expect(v.tone).toBe('state')
+  expect(v.text).toBe('Adopted by a dispatch rule (labeled amaru-adopt)')
+  expect(describe(event('DISPATCHED', { rule_id: 1, event: 'ready_for_review' })).text).toBe(
+    'Adopted by a dispatch rule (ready for review)',
+  )
+})

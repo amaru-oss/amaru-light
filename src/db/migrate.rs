@@ -46,6 +46,7 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(PLUGINS),
     Step::Sql(MARKETPLACES),
     Step::Sql(EVENTS_MOVES),
+    Step::Sql(DISPATCH_RULES),
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -458,6 +459,25 @@ ALTER TABLE plugin_versions ADD COLUMN source TEXT NOT NULL DEFAULT '';
 const EVENTS_MOVES: &str = "
 CREATE INDEX events_moves ON events (at)
     WHERE kind IN ('STATE', 'UNBLOCKED', 'PUBLISH', 'CANCELLED');
+";
+
+/// The rules by which a project adopts its open pull requests
+/// (`crate::db::dispatch`). `AUTOINCREMENT`: the id of a deleted rule, which
+/// the events of the tickets it made still name, is never given again.
+const DISPATCH_RULES: &str = "
+CREATE TABLE dispatch_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL COLLATE NOCASE,
+    position INTEGER NOT NULL,
+    event TEXT NOT NULL,
+    label TEXT,
+    authors TEXT NOT NULL DEFAULT '[]',
+    include_drafts INTEGER NOT NULL DEFAULT 0,
+    base TEXT,
+    action TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX dispatch_rules_repo ON dispatch_rules (repo, position);
 ";
 
 /// Bring the schema up to date.

@@ -8551,3 +8551,205 @@ async fn a_project_reviews_with_a_workflow_of_its_own() {
     assert_eq!(kinds(&world), ["review_pr"; 3]);
     check_invariants(&world);
 }
+
+// Dispatch rules (#360): a project's rules adopt its open pull requests when
+// something happens to them, through the same claim as a person's.
+
+/// Whether `line` lists the open pull requests of `me/app`, as the rules do.
+fn is_listing(line: &str) -> bool {
+    line.starts_with("GET /repos/me/app/pulls?") && line.contains("state=open")
+}
+
+/// The listings of `me/app`'s open pull requests so far.
+fn listings(world: &World) -> usize {
+    world
+        .hub
+        .requests()
+        .iter()
+        .filter(|l| is_listing(l))
+        .count()
+}
+
+/// Wait until `more` listings start after those so far: with two, the first
+/// one is over.
+async fn listed(world: &World, more: usize) {
+    let was = listings(world);
+    let what = format!("{more} more listings of the pull requests");
+    world.until(&what, |w| listings(w) >= was + more).await;
+}
+
+/// Save `rules` as the dispatch rules of `me/app`, and wait until the listing
+/// that starts from what is open then is over. Gives back the saved rules.
+async fn with_rules(world: &World, rules: Value) -> Value {
+    let body = json!({ "repo": "me/app", "rules": rules });
+    let (status, saved) = call(world, "PUT", "/api/projects/dispatch-rules", &body).await;
+    assert_eq!(status, 200, "{saved}");
+    listed(world, 2).await;
+    saved
+}
+
+/// `renovate-bot` opens a pull request from its fork, which the bot may push
+/// to. Gives back its number.
+async fn renovate_opens_a_pull_request(world: &World) -> u64 {
+    world.hub.add_user("renovate-bot", "renovate-token");
+    world.hub.fork("me/app", "renovate-bot").await.unwrap();
+    world.hub.grant("renovate-bot/app", "bot").unwrap();
+    let pull = Item {
+        title: "Update a dependency".into(),
+        body: "Bumps it".into(),
+        user: "renovate-bot".into(),
+        ..Item::default()
+    };
+    let head = ("renovate-bot/app", "renovate/dependency");
+    let files = [("feature.txt", "done\n")];
+    world
+        .hub
+        .open_pull("me/app", head, pull, &files)
+        .await
+        .unwrap()
+}
+
+/// A rule babysits what Renovate opens: the ticket follows its pull request,
+/// opens none, and says why it exists. Idle polls then cost a 304 each.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_dispatch_rule_babysits_what_renovate_opens() {
+    let mut world = World::new(&DEFAULT).await;
+    world.start();
+    let rule = json!({ "event": "opened", "authors": ["Renovate-Bot"], "action": "babysit" });
+    let saved = with_rules(&world, json!([rule])).await;
+    let pr = renovate_opens_a_pull_request(&world).await;
+    let ticket = world.wait_for(pr, "AWAITING_REVIEW").await;
+    assert_eq!(ticket["pr_number"], pr, "babysit follows its pull request");
+    assert_eq!(ticket["data"]["adopt_mode"], "babysit");
+    assert_eq!(world.hub.pulls("me/app").len(), 1, "no new pull request");
+    let why = json!({ "rule_id": saved[0]["id"], "event": "opened" });
+    wait_for_only_event(&world, &ticket["id"], "DISPATCHED", &why).await;
+
+    idle_listings_cost_a_304(&world).await;
+    assert!(
+        kinds(&world).is_empty(),
+        "no agent turn: {:?}",
+        kinds(&world)
+    );
+    check_invariants(&world);
+}
+
+/// What a poll of a project with rules costs once nothing changes: one
+/// conditional listing, which GitHub answers with a 304.
+async fn idle_listings_cost_a_304(world: &World) {
+    let cached = |w: &World| {
+        w.hub
+            .not_modified()
+            .iter()
+            .filter(|l| is_listing(l))
+            .count()
+    };
+    let full = |w: &World| w.hub.full_cost().iter().filter(|l| is_listing(l)).count();
+    let was = cached(world);
+    world
+        .until("two idle listings", |w| cached(w) >= was + 2)
+        .await;
+    let before = full(world);
+    listed(world, 2).await;
+    assert_eq!(full(world), before, "an idle listing is a 304");
+}
+
+/// A rule takes over Alice's pull request once it is labelled `amaru-adopt`,
+/// not before.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_dispatch_rule_takes_over_a_labelled_pull_request() {
+    let mut world = World::new(&DEFAULT).await;
+    let pr = alice_opens_a_pull_request(&world, None).await;
+    let alice_head = head(&world, "alice/app", ALICE_BRANCH).await;
+    world.start();
+    let rule = json!({ "event": "labeled", "label": "amaru-adopt", "action": "takeover" });
+    let saved = with_rules(&world, json!([rule])).await;
+    listed(&world, 1).await;
+    assert!(world.tickets().await.is_empty(), "not labelled yet");
+
+    world.hub.add_label("me/app", pr, "amaru-adopt").unwrap();
+    let ticket = world.wait_for(pr, "AWAITING_REVIEW").await;
+    took_over(&world, pr, &ticket, &alice_head).await;
+    let why = json!({ "rule_id": saved[0]["id"], "event": "labeled", "label": "amaru-adopt" });
+    wait_for_only_event(&world, &ticket["id"], "DISPATCHED", &why).await;
+    check_invariants(&world);
+}
+
+/// A pull request opened while the daemon is down, that a rule would take, is
+/// not adopted after the restart: the first listing only says what is open.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_restart_does_not_adopt_what_was_open_before() {
+    let mut world = World::new(&DEFAULT).await;
+    world.start();
+    with_rules(&world, json!([{ "event": "opened", "action": "takeover" }])).await;
+    world.kill().await;
+    let pr = alice_opens_a_pull_request(&world, None).await;
+    let alice_head = head(&world, "alice/app", ALICE_BRANCH).await;
+    world.start();
+    world.url("/").await;
+    listed(&world, 3).await;
+    assert!(
+        world.tickets().await.is_empty(),
+        "adopted after the restart"
+    );
+    nothing_done_to(&world, pr, &alice_head).await;
+    check_invariants(&world);
+}
+
+/// A rule that takes every pull request leaves the one the bot opens for an
+/// issue.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_dispatch_rule_leaves_the_bots_own_pull_request() {
+    let mut world = World::new(&DEFAULT).await;
+    world.start();
+    with_rules(&world, json!([{ "event": "opened", "action": "takeover" }])).await;
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    let own = ticket["pr_number"].as_u64().unwrap();
+    listed(&world, 2).await;
+    let tickets = world.tickets().await;
+    assert_eq!(tickets.len(), 1, "{tickets:#?}");
+    assert_eq!(world.hub.pulls("me/app").len(), 1);
+    let left = "not adopted: its branch is one of the bot's";
+    assert!(world.log().contains(left), "{}", world.log());
+    assert_eq!(tickets[0]["pr_number"], own);
+    check_invariants(&world);
+}
+
+/// A project without rules never lists its open pull requests.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_project_without_dispatch_rules_lists_no_pull_requests() {
+    let mut world = World::new(&DEFAULT).await;
+    let (number, _) = world.issue_to_pull_request().await;
+    let pr = alice_opens_a_pull_request(&world, None).await;
+    // A few polls more.
+    let (status, _) = call(&world, "GET", "/api/tickets", &Value::Null).await;
+    assert_eq!(status, 200);
+    world
+        .until("three polls", |w| {
+            let issues = w
+                .hub
+                .requests()
+                .iter()
+                .filter(|l| l.contains("/issues?"))
+                .count();
+            issues >= 3
+        })
+        .await;
+    assert_eq!(listings(&world), 0, "{:#?}", world.hub.requests());
+    let tickets = world.tickets().await;
+    assert!(
+        tickets
+            .iter()
+            .all(|t| t["number"] == number && t["pr_number"] != pr)
+    );
+    check_invariants(&world);
+}

@@ -1,5 +1,6 @@
 //! Workflows under `/api/workflows`, what a project assigns them to under
-//! `/api/projects/workflows`, their runs under `/api/runs`, and what runs
+//! `/api/projects/workflows`, the rules by which it adopts pull requests under
+//! `/api/projects/dispatch-rules`, their runs under `/api/runs`, and what runs
 //! ask of people under `/api/interventions`.
 
 use super::{
@@ -9,7 +10,7 @@ use super::{
 };
 use crate::{
     actions::{self, Claimed},
-    db::RunQuery,
+    db::{RunQuery, dispatch::DispatchRule},
     lifecycle::{self, Services},
     plugins, process,
     scheduler::Place,
@@ -47,6 +48,10 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/workflows/{id}/versions/{v}/publish", post(publish))
         .route("/api/workflows/{id}/draft", put(save_draft))
         .route("/api/projects/workflows", get(mappings).put(set_mappings))
+        .route(
+            "/api/projects/dispatch-rules",
+            get(dispatch_rules).put(set_dispatch_rules),
+        )
         .route(
             "/api/tickets/{id}/runs",
             get(ticket_runs).post(start_on_ticket),
@@ -345,6 +350,33 @@ async fn set_mappings(
         .assign(project, &body.mappings)
         .map_err(|e| ApiError::rejected(&e))?;
     Ok(Json(store.mappings(project)?))
+}
+
+async fn dispatch_rules(
+    State(web): State<Web>,
+    Query(q): Query<ProjectQuery>,
+) -> ApiResult<Vec<DispatchRule>> {
+    let project = project(&web, &q.repo)?;
+    Ok(Json(web.svc.store.dispatch_rules(&project.repo)?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DispatchRulesBody {
+    repo: String,
+    rules: Vec<DispatchRule>,
+}
+
+async fn set_dispatch_rules(
+    State(web): State<Web>,
+    Json(body): Json<DispatchRulesBody>,
+) -> ApiResult<Vec<DispatchRule>> {
+    let project = project(&web, &body.repo)?;
+    web.svc
+        .store
+        .set_dispatch_rules(&project.repo, &body.rules)
+        .map(Json)
+        .map_err(|e| ApiError::rejected(&e))
 }
 
 #[derive(Debug, Default, Deserialize)]

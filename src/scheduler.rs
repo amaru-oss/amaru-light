@@ -78,6 +78,9 @@ pub struct Scheduler {
     /// Whether a pass freeing build output runs: it can take minutes, so it
     /// runs beside the loop, one at a time.
     freeing: Arc<AtomicBool>,
+    /// The open pull requests of the projects with dispatch rules, as the
+    /// last poll saw them (see [`watch_pulls`]).
+    watched: Mutex<watch_pulls::Watch>,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -147,6 +150,7 @@ impl Scheduler {
             wake_ids: Mutex::default(),
             checking_access: Arc::default(),
             freeing: Arc::default(),
+            watched: Mutex::default(),
         }
     }
 
@@ -327,6 +331,7 @@ impl Scheduler {
         self.check_agents().await;
         self.claim_new().await?;
         self.claim_reviews().await?;
+        self.dispatch_pulls().await?;
         self.claim_backports().await?;
         for ticket in self.svc().store.unfinished()? {
             let (id, rested) = (ticket.id, self.rested(&ticket));
@@ -411,6 +416,7 @@ mod reviews;
 mod run;
 mod sign_in;
 mod slots;
+mod watch_pulls;
 
 pub use rest::{Errors, Resting};
 pub(crate) use slots::{Place, Slots};

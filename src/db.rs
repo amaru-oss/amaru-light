@@ -15,6 +15,7 @@ mod agents;
 mod config;
 pub mod costs;
 mod cron;
+pub mod dispatch;
 mod follow_ups;
 mod insights;
 mod marketplaces;
