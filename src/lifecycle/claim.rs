@@ -11,6 +11,7 @@
 //! release`).
 
 use super::{Job, Services, blocked};
+use crate::db::Conflict;
 use crate::{
     forge::{
         Kind,
@@ -207,17 +208,57 @@ async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
         ("CLAIM_KEPT", json!({ "claim": name }))
     } else if let Some(why) = not_to_delete(svc, ticket, &name).await? {
         ("CLAIM_LEFT", json!({ "claim": name, "why": why }))
-    } else {
+    } else if still_finished(svc, ticket)? {
         let deleted = svc.forge.release_claim(&ticket.repo, &name).await?;
         crate::scheduler::log(&format!("{}: released {name}", ticket.reference()));
-        (
-            "CLAIM_RELEASED",
-            json!({ "claim": name, "gone_already": !deleted }),
-        )
+        let payload = json!({ "claim": name, "gone_already": !deleted });
+        ticket.claim = None;
+        return match svc.store.save(ticket) {
+            Ok(()) => svc.store.event(ticket.id, "CLAIM_RELEASED", &payload),
+            Err(e) if e.is::<Conflict>() => forget_gone_claim(svc, ticket.id, &name, &payload),
+            Err(e) => Err(e),
+        };
+    } else {
+        // Started again since it was read: its job holds the claim now.
+        return Ok(());
     };
     ticket.claim = None;
     svc.store.save(ticket)?;
     svc.store.event(ticket.id, kind, &payload)
+}
+
+/// Whether the stored ticket is still the finished one `ticket` was read as:
+/// a person may have retried it meanwhile.
+fn still_finished(svc: &Services, ticket: &Ticket) -> Result<bool> {
+    let stored = svc.store.get(ticket.id)?;
+    Ok(stored.is_some_and(|t| t.version == ticket.version && t.state.is_terminal()))
+}
+
+/// The claim `name` of ticket `id` was deleted, but the ticket changed in
+/// the meantime, as when a person retried it: if it still names the claim,
+/// forget it, so that its next job claims again instead of working under a
+/// claim that is gone. Tried a few times against a job that saves it too.
+fn forget_gone_claim(
+    svc: &Services,
+    id: i64,
+    name: &str,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    for _ in 0..3 {
+        let Some(mut stored) = svc.store.get(id)? else {
+            return Ok(());
+        };
+        if stored.claim.as_deref() != Some(name) {
+            return svc.store.event(id, "CLAIM_RELEASED", payload);
+        }
+        stored.claim = None;
+        match svc.store.save(&mut stored) {
+            Ok(()) => return svc.store.event(id, "CLAIM_RELEASED", payload),
+            Err(e) if e.is::<Conflict>() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    bail!("ticket {id} keeps changing: it may still name the released claim {name}")
 }
 
 /// Why the finished `ticket` must leave the claim `name` on GitHub, if it

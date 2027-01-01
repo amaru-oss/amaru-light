@@ -476,6 +476,9 @@ pub struct ForgeState {
     pub claims: std::collections::BTreeMap<(String, String), Claim>,
     /// The error listing the claims fails with, as when GitHub answers 502.
     pub claims_error: Option<String>,
+    /// When set, `release_claim` records its call, then waits for a permit
+    /// before it deletes the claim, so a test can act during a release.
+    pub release_claim_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// The claim calls made, as `create <repo> <name>`, `list <repo>`,
     /// `read <repo> <name>` and `release <repo> <name>`.
     pub claim_calls: Vec<String>,
@@ -1408,11 +1411,17 @@ impl Forge for FakeForge {
         Ok(state.claims.get(&key).cloned())
     }
     async fn release_claim(&self, repo: &str, name: &str) -> Result<bool> {
-        let mut state = self.state();
-        state.connected()?;
-        state.claim_calls.push(format!("release {repo} {name}"));
+        let gate = {
+            let mut state = self.state();
+            state.connected()?;
+            state.claim_calls.push(format!("release {repo} {name}"));
+            state.release_claim_gate.clone()
+        };
+        if let Some(gate) = gate {
+            gate.acquire().await?.forget();
+        }
         let key = (repo.to_lowercase(), name.to_owned());
-        Ok(state.claims.remove(&key).is_some())
+        Ok(self.state().claims.remove(&key).is_some())
     }
     async fn delete_branch(&self, repo: &str, branch: &str) -> Result<bool> {
         let remotes = {

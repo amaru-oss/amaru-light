@@ -230,3 +230,38 @@ async fn a_finished_ticket_leaves_the_claim_another_installation_made_since() {
     assert_eq!(stored.claim, None);
     assert!(events(&fake, &stored).contains(&"CLAIM_LEFT".to_owned()));
 }
+
+/// A person retries the cancelled ticket while its claim is being deleted:
+/// the ticket forgets the claim that is gone, and its next job claims again
+/// instead of working unclaimed.
+#[tokio::test]
+async fn a_ticket_retried_during_its_release_claims_again() {
+    let fake = shared().await;
+    let old = ended(&fake, State::Cancelled).await;
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    fake.forge.state().release_claim_gate = Some(std::sync::Arc::clone(&gate));
+    let svc = std::sync::Arc::clone(&fake.svc);
+    let releasing = tokio::spawn(async move { release_claims(&svc, &[]).await });
+    let asked = || {
+        let calls = &fake.forge.state().claim_calls;
+        calls.iter().any(|c| c.starts_with("release"))
+    };
+    for _ in 0..200 {
+        if asked() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(asked(), "the release reached GitHub");
+    crate::actions::retry(&fake.svc, old.id).await.unwrap();
+    gate.add_permits(1);
+    releasing.await.unwrap().unwrap();
+    assert!(fake.forge.state().claims.is_empty(), "deleted");
+    let stored = fake.svc.store.get(old.id).unwrap().unwrap();
+    assert!(!stored.state.is_terminal(), "{}", stored.state);
+    assert_eq!(stored.claim, None, "the claim that is gone is forgotten");
+    fake.forge.state().release_claim_gate = None;
+    let again = drive(&fake, stored).await;
+    assert_eq!(again.claim.as_deref(), Some("github-1"));
+    assert!(fake.forge.state().claims.contains_key(&key("github-1")));
+}
