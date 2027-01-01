@@ -627,6 +627,8 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u64>, D::Er
 /// Every `Option` field is `#[serde(default)]`: a missing one reads as None
 /// either way, and the default keeps the derived `Deserialize` within
 /// clippy's stack frame limit, which a field without it uses up faster.
+/// A text that is rarely set is an `Option<Box<str>>` for the same limit: it
+/// reads and writes as an `Option<String>` does, in 16 bytes instead of 24.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Ticket {
     pub id: i64,
@@ -720,7 +722,7 @@ pub struct Ticket {
     /// (`Job::require_rebase_left`). Cleared once the branch sits on its
     /// base, when the pull request moves to another base, and by `unblock`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rebase_given_up_at: Option<String>,
+    pub rebase_given_up_at: Option<Box<str>>,
     /// The branch still to be deleted from the repository it was pushed to,
     /// once the pull request merged (`delete_merged_branches`). Set while
     /// another ticket still needs it (`Store::branch_in_use`), such as a
@@ -847,7 +849,7 @@ pub struct Ticket {
     /// ref is made, and cleared when the scheduler deletes it, or keeps it
     /// for an issue that stays open (`lifecycle::claim`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claim: Option<String>,
+    pub claim: Option<Box<str>>,
     /// The commit `origin` had on the branch when the daemon last pushed or
     /// took it in: commits on `origin` past it were pushed by someone else —
     /// the pull request's author, or the owner pushing to the branch. The
@@ -865,7 +867,7 @@ pub struct Ticket {
     /// Who skipped the checks of the change being published, if anyone:
     /// the operator, from the `web` or the `command line`.
     #[serde(default)]
-    pub checks_skipped_by: Option<String>,
+    pub checks_skipped_by: Option<Box<str>>,
     /// Turns the agent was given to rebase the branch onto a base that
     /// moved, since the branch was last pushed.
     #[serde(default)]
@@ -877,7 +879,7 @@ pub struct Ticket {
     /// The agent that gave a second opinion on checks the ticket's agent
     /// could not fix, since the fix budget was last reset.
     #[serde(default)]
-    pub second_opinion: Option<String>,
+    pub second_opinion: Option<Box<str>>,
     /// How much effort the ticket is worth, and why. Absent until a person
     /// or the daemon sets it; the project's default stands in meanwhile.
     /// Boxed, as every step moves the ticket around.

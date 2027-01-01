@@ -826,7 +826,7 @@ impl Job<'_> {
         };
         self.log("skipping the checks, as the operator asked");
         self.event("CHECKS_SKIPPED", &serde_json::json!({ "by": by }))?;
-        self.ticket.checks_skipped_by = Some(by);
+        self.ticket.checks_skipped_by = Some(by.into());
         Ok(true)
     }
 

@@ -87,7 +87,7 @@ impl Job<'_> {
         if !self.make_claim(&claim).await? {
             return Ok(false);
         }
-        self.ticket.claim = Some(claim.name.clone());
+        self.ticket.claim = Some(claim.name.as_str().into());
         let payload = json!({ "claim": claim.name, "holder": claim.holder });
         self.note_event("CLAIMED", &payload);
         self.save()?;

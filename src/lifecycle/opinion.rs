@@ -115,7 +115,7 @@ impl Job<'_> {
             "SECOND_OPINION",
             &json!({ "agent": other, "check": failure.name }),
         )?;
-        self.ticket.second_opinion = Some(other.clone());
+        self.ticket.second_opinion = Some(other.as_str().into());
         self.save()?;
         let prompt = self.second_opinion_prompt(failure);
         let ran = self.turn(&other, &prompt, Session::Separate).await;
