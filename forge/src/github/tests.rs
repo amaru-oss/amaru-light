@@ -1713,7 +1713,9 @@ async fn lists_reads_and_releases_claims() {
     assert!(!gh.release_claim("me/app", "github-9").await.unwrap());
     let log = calls(dir.path());
     assert!(
-        log.contains("api --include repos/me/app/git/matching-refs/amaru/claims"),
+        log.contains(
+            "api --include -X GET repos/me/app/git/matching-refs/amaru/claims -f per_page=100"
+        ),
         "{log}"
     );
     assert!(
@@ -1746,4 +1748,63 @@ async fn a_rate_limit_is_an_error_and_not_a_missing_right() {
         format!("{error:#}").contains("API rate limit exceeded"),
         "{error:#}"
     );
+}
+
+/// Answers the list of claims with `total` refs, cut into pages as other
+/// lists are when `paged`, or whole on every page, as GitHub's documentation
+/// of the route says it answers.
+#[derive(Debug)]
+struct Refs {
+    total: usize,
+    paged: bool,
+    asked: Mutex<usize>,
+}
+
+#[async_trait]
+impl GitHubApi for Refs {
+    async fn send(&self, request: &Request) -> Result<Answer> {
+        *lock(&self.asked) += 1;
+        let field = |name: &str| {
+            let found = request.fields.iter().find(|(key, _)| *key == name);
+            found.map(|(_, value)| value.as_str().unwrap().parse::<usize>().unwrap())
+        };
+        let (size, page) = (field("per_page").unwrap(), field("page").unwrap_or(1));
+        let all = (1..=self.total).map(|n| {
+            serde_json::json!({ "ref": format!("refs/amaru/claims/github-{n}"),
+                "object": { "sha": "c" } })
+        });
+        let listed: Vec<Value> = if self.paged {
+            all.skip((page - 1) * size).take(size).collect()
+        } else {
+            all.collect()
+        };
+        Ok(Answer::Fresh {
+            etag: None,
+            body: Value::Array(listed).to_string(),
+        })
+    }
+}
+
+/// The claims of finished tickets stay, so the list can be long: every claim
+/// is read, whether GitHub cuts the list into pages or not.
+#[tokio::test]
+async fn lists_every_claim_of_a_long_list() {
+    for (total, paged, calls) in [
+        (250, true, 3),
+        (200, true, 3),
+        (250, false, 1),
+        (100, false, 2),
+        (99, false, 1),
+    ] {
+        let refs = Arc::new(Refs {
+            total,
+            paged,
+            asked: Mutex::default(),
+        });
+        let api: Arc<dyn GitHubApi> = refs.clone();
+        let names = GitHub::with_api(api).claims("me/app").await.unwrap();
+        assert_eq!(names.len(), total, "{total} paged: {paged}");
+        assert_eq!(names[total - 1], format!("github-{total}"));
+        assert_eq!(*lock(&refs.asked), calls, "{total} paged: {paged}");
+    }
 }

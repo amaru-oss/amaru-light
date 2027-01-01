@@ -1,6 +1,6 @@
 //! Claims as refs of the repository, through GitHub's Git database API.
 
-use super::{GitHub, Request, api, text};
+use super::{GitHub, PAGE, Request, api, text};
 use crate::claim::{Claim, Claimed, PREFIX};
 use anyhow::{Result, bail};
 
@@ -48,18 +48,40 @@ async fn commit(gh: &GitHub, repo: &str, base: &str, claim: &Claim) -> Result<Op
     Ok(Some(sha))
 }
 
-/// One call, conditional: an unchanged list does not count against the rate
-/// limit.
+/// Every claim of `repo`. GitHub's documentation gives this route no pages,
+/// and the claims of finished Jira, `tickets_from` and analysis tickets stay
+/// until a person releases them, so the list can grow long: ask for pages of
+/// 100 anyway, and stop at a page that is not full or brings no new claim, so
+/// that an answer with the whole list, on every page, ends the loop too. One
+/// call for up to 99 claims, conditional: an unchanged list does not count
+/// against the rate limit.
 pub(super) async fn list(gh: &GitHub, repo: &str) -> Result<Vec<String>> {
     let prefix = PREFIX.trim_start_matches("refs/").trim_end_matches('/');
-    let path = format!("repos/{repo}/git/matching-refs/{prefix}");
-    let found = gh.get(Request::get(path)).await?;
-    let refs = found.as_array().map(Vec::as_slice).unwrap_or_default();
-    Ok(refs
-        .iter()
-        .filter_map(|r| text(&r["ref"]).strip_prefix(PREFIX).map(str::to_owned))
-        .filter(|name| !name.is_empty())
-        .collect())
+    let request = Request::get(format!("repos/{repo}/git/matching-refs/{prefix}"))
+        .field("per_page", PAGE.to_string());
+    let mut names: Vec<String> = Vec::new();
+    for number in 1_u32.. {
+        let page = match number {
+            1 => request.clone(),
+            n => request.clone().field("page", n.to_string()),
+        };
+        let found = gh.get(page).await?;
+        let refs = found.as_array().map(Vec::as_slice).unwrap_or_default();
+        let before = names.len();
+        for name in refs
+            .iter()
+            .filter_map(|r| text(&r["ref"]).strip_prefix(PREFIX).map(str::to_owned))
+            .filter(|name| !name.is_empty())
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if refs.len() != PAGE || names.len() == before {
+            break;
+        }
+    }
+    Ok(names)
 }
 
 /// Two calls: the ref, then its commit.
