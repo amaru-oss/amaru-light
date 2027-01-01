@@ -2118,6 +2118,16 @@ impl Fake {
         git(&work, &["push", "-q", "origin", "main"]).await;
     }
 
+    /// Reset `main` of the fork `bot/app` to upstream's, as a person does by
+    /// hand once the fork diverged.
+    pub async fn reset_fork_main(&self) {
+        let root = self.dir.path();
+        let bare = root.join("remotes/bot/app.git");
+        let upstream = root.join("remotes/me/app.git");
+        git(&bare, &["fetch", "-q", &upstream.to_string_lossy(), "main"]).await;
+        git(&bare, &["update-ref", "refs/heads/main", "FETCH_HEAD"]).await;
+    }
+
     /// Commit `content` to `file` on `main` of the upstream repository, as
     /// another pull request that merged would.
     pub async fn upstream_commit(&self, file: &str, content: &str) {

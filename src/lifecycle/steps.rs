@@ -1462,6 +1462,11 @@ impl Job<'_> {
             self.choose_pr_target().await?;
             let pr = self.own_pr(&branch).await?;
             let known = self.ticket.pr().is_some_and(|p| p.number == pr.number);
+            if !known && self.ticket.fork_first_unpromoted() {
+                // The one before was merged inside the fork (`ensure_pr`): a
+                // review round on it has nothing to answer on the new one.
+                self.ticket.leave_pull();
+            }
             self.ticket.work_on_pull(pr.number);
             (pr, known)
         };
@@ -1710,9 +1715,12 @@ impl Job<'_> {
     pub(super) async fn ensure_pr(&self, target: &Target, branch: &str) -> Result<PullRequest> {
         let existing = self.svc.forge.find_pr(target, branch).await?;
         let own = self.ticket.pr().map(|p| p.number);
+        // A merge inside the fork takes nothing upstream: it does not end the
+        // ticket (as in `ended_pull`), which opens another pull request there.
+        let in_fork = self.ticket.fork_first_unpromoted();
         let ended_own = existing
             .as_ref()
-            .is_some_and(|pr| !pr.open && Some(pr.number) == own);
+            .is_some_and(|pr| !pr.open && Some(pr.number) == own && !(pr.merged && in_fork));
         match existing.filter(|pr| pr.open) {
             Some(pr) => Ok(pr),
             // It ended since the push: another one would propose the same work.

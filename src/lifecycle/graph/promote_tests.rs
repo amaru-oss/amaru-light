@@ -373,6 +373,33 @@ async fn a_merge_inside_the_fork_does_not_finish_the_ticket() {
     assert_eq!(ticket.reason, None);
 }
 
+/// After a merge inside the fork, a rejected promotion sends the work back
+/// through Publish: the diverged fork blocks it, and once a person resets
+/// the fork's `main` and unblocks it, a new pull request opens inside the
+/// fork instead of the ticket taking the merged one as its end.
+#[tokio::test]
+async fn publishes_again_inside_the_fork_after_a_merge_there() {
+    let fake = fork_first().await;
+    let ticket = in_review(&fake).await;
+    fake.forge.merge().await;
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = to_approval(&fake, &ticket).await;
+    let id = request(&fake, &ticket).id;
+    let no = json!({"approved": false, "comment": "Mention the migration first"});
+    answer(&fake.svc, id, &no, "me").await.unwrap();
+    let mut ticket = fake.drive(stored(&fake, &ticket)).await;
+    assert_eq!(ticket.state, State::Blocked, "{:?}", ticket.reason);
+    assert!(ticket.reason.as_deref().unwrap_or("").contains("reset it"));
+    fake.reset_fork_main().await;
+    // A review round on the merged pull request goes with it.
+    ticket.review = Some(Box::default());
+    fake.unblock(&mut ticket);
+    let ticket = fake.drive(stored(&fake, &ticket)).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.pr(), pr("bot/app", 101));
+    assert!(ticket.review.is_none() && ticket.fork_first_unpromoted());
+}
+
 #[tokio::test]
 async fn a_closed_fork_pull_request_ends_the_ticket() {
     let fake = fork_first().await;
