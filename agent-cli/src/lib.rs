@@ -14,7 +14,7 @@ pub struct Cli {
     pub name: &'static str,
     /// Who makes it, for the page.
     pub vendor: &'static str,
-    /// The npm package of the official CLI.
+    /// The npm package of the official CLI. Empty when a script installs it.
     pub package: &'static str,
     /// What the operator accepts by installing it, shown next to the Install
     /// button when the terms are not plainly open source.
@@ -52,22 +52,26 @@ pub struct Cli {
     /// check them itself). Empty when the CLI has none. Not a `bool`, so adding
     /// it keeps `Cli` within `max-struct-bools`.
     pub cloud: &'static [&'static str],
-    /// The package manager that installs the CLI from the page.
+    /// What installs the CLI from the page.
     pub installer: Installer,
 }
 
-/// The package manager a CLI is installed with from the page: npm, or bun for a
+/// How a CLI is installed from the page: with npm, or with bun for a
 /// CLI whose npm bin runs through bun (oh-my-pi's is a `#!/usr/bin/env bun`
-/// script that Node cannot run). [`Manual`] is a CLI with no npm or bun
-/// package: the operator installs it, and the page offers no install command
-/// unless the runtime sets one. A fact of the CLI, so the install code asks for
-/// it instead of matching on the driver; the command lines and prefix live in
-/// `amaru-support` (`npm`, `bun`), which this crate does not depend on.
+/// script that Node cannot run). [`Script`](Installer::Script) is a CLI that its
+/// maker installs with a script of its own. A fact of the CLI, so the install
+/// code asks for it instead of matching on the driver; the command lines and
+/// prefix of npm and bun live in `amaru-support` (`npm`, `bun`), which this
+/// crate does not depend on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Installer {
     Npm,
     Bun,
-    Manual,
+    /// Lines for `bash -c`.
+    Script {
+        install: &'static str,
+        uninstall: &'static str,
+    },
 }
 
 /// Where a CLI reads its user-wide instructions.
@@ -345,7 +349,8 @@ pub const GROK: Cli = Cli {
     kind: "grok",
     name: "grok",
     vendor: "SpaceXSI",
-    // Installed with the official script, not npm or bun.
+    // Not `@xai-official/grok`: npm has only the 1.x CLI, whose `whoami` the
+    // driver cannot read. The script installs 2.x.
     package: "",
     notice: Some(
         "Grok Build is SpaceXSI's software; its use is subject to SpaceXSI's terms \
@@ -377,5 +382,17 @@ pub const GROK: Cli = Cli {
     // enough for a read-only review.
     read_only: None,
     cloud: &[],
-    installer: Installer::Manual,
+    installer: Installer::Script {
+        // It puts the CLI in `$GROK_HOME` (`~/.grok`) and links it in
+        // `~/.local/bin`. `pipefail` keeps a failed download from passing for
+        // an install.
+        install: "set -o pipefail; curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+        // There is no official way to uninstall. This removes what the script
+        // and the CLI unpacked, and only the links that lead there; the
+        // settings, sign-in and sessions stay.
+        uninstall: "grok=\"${GROK_HOME:-$HOME/.grok}\"; \
+                    find \"$HOME/.local/bin\" -type l \
+                    \\( -lname \"$grok/bin/*\" -o -lname agent-host \\) -delete; \
+                    rm -rf \"$grok/bin\" \"$grok/downloads\" \"$grok/runtime\"",
+    },
 };

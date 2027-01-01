@@ -10,8 +10,8 @@
 //! oh-my-pi is the exception: its npm bin runs through bun, so it installs
 //! with `bun install --global` into `~/.bun` (`BUN_INSTALL`) instead.
 //!
-//! Grok Build has no npm or bun package: the operator installs it, and the
-//! page offers no install command unless the runtime sets one.
+//! Grok Build installs with its maker's script, which puts it in `~/.grok`
+//! (`GROK_HOME`) and links it in `~/.local/bin`.
 
 use crate::{
     login::{self, LoginView, Logins, Then},
@@ -25,12 +25,12 @@ use std::{ffi::OsString, path::PathBuf, process::Stdio, sync::Arc};
 
 /// The environment variable that moves where the installer puts global packages
 /// (`NPM_CONFIG_PREFIX` for npm, `BUN_INSTALL` for bun): the one Amaru sets to
-/// the default prefix. `None` for a CLI the operator installs by hand.
+/// the default prefix. `None` for a CLI that a script installs.
 const fn prefix_var(agent: &AgentSettings) -> Option<&'static str> {
     match agent.driver.cli().installer {
         Installer::Npm => Some(npm::PREFIX_VARIABLE),
         Installer::Bun => Some(bun::PREFIX_VARIABLE),
-        Installer::Manual => None,
+        Installer::Script { .. } => None,
     }
 }
 
@@ -88,7 +88,7 @@ fn install_prefix(agent: &AgentSettings) -> Option<PathBuf> {
     match agent.driver.cli().installer {
         Installer::Npm => npm::prefix(var),
         Installer::Bun => bun::prefix(var),
-        Installer::Manual => None,
+        Installer::Script { .. } => None,
     }
 }
 
@@ -180,6 +180,8 @@ fn classify(agent: &AgentSettings, log: &str, exit: &str) -> Diagnosis {
     }
     if has(&[
         "enotfound",
+        "could not resolve host",
+        "failed to connect",
         "etimedout",
         "econnreset",
         "eai_again",
@@ -243,7 +245,7 @@ pub fn diagnose_start(agent: &AgentSettings, error: &anyhow::Error) -> Diagnosis
     let (kind, tool) = match agent.driver.cli().installer {
         Installer::Npm => ("npm_missing", "npm (Node.js)"),
         Installer::Bun => ("bun_missing", "bun (https://bun.sh)"),
-        Installer::Manual => ("failed", "the CLI"),
+        Installer::Script { .. } => ("failed", "bash"),
     };
     Diagnosis {
         kind,
@@ -320,18 +322,56 @@ mod tests {
         assert!(DriverKind::Bob.cli().notice.unwrap().contains("license"));
     }
 
-    /// Grok Build has no package to install: its CLI is installed by hand.
+    /// Grok Build installs with its maker's script, which has no prefix to set.
     #[test]
-    fn grok_is_not_installed_from_a_package() {
+    fn grok_installs_with_the_official_script() {
         let dir = tempfile::tempdir().unwrap();
         let mut a = agent(dir.path(), None);
         a.driver = DriverKind::Grok;
-        assert!(a.install_command().is_empty());
-        assert!(a.uninstall_command().is_empty());
+        let install = a.install_command();
+        assert_eq!(install[..2], ["bash", "-c"]);
+        assert!(install[2].contains("https://x.ai/cli/unified/install.sh"));
         assert_eq!(install_prefix(&a), None);
         assert!(!denied(&a).hint.contains("set  in"));
         assert!(denied(&a).hint.contains("directory the log above names"));
         assert!(!denied(&a).hint.contains("prefix that is set"));
+        let offline = view("curl: (6) Could not resolve host: x.ai", "failed");
+        assert_eq!(diagnose(&a, &offline).unwrap().kind, "network");
+    }
+
+    /// Uninstalling Grok removes what its script made, and nothing else: not
+    /// the sign-in, and not another program's link.
+    #[tokio::test]
+    async fn uninstalling_grok_keeps_the_sign_in_and_other_programs() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let (grok, bin) = (dir.path().join(".grok"), dir.path().join(".local/bin"));
+        for folder in [&bin, &grok.join("bin"), &grok.join("downloads")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(grok.join("auth.json"), "{}").unwrap();
+        symlink(grok.join("bin/grok"), bin.join("grok")).unwrap();
+        symlink("agent-host", bin.join("cursor-agent")).unwrap();
+        symlink("/opt/other/agent", bin.join("agent")).unwrap();
+        let mut a = agent(dir.path(), None);
+        a.driver = DriverKind::Grok;
+        a.env.insert("GROK_HOME".into(), String::new());
+        let installs = Logins::default();
+        uninstall(&installs, "grok", &a).unwrap();
+        for _ in 0..100 {
+            if !installs.get("grok").unwrap().running {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            installs.get("grok").unwrap().exit.as_deref(),
+            Some("finished")
+        );
+        let left = |name: &str| bin.join(name).is_symlink();
+        assert!(!left("grok") && !left("cursor-agent") && left("agent"));
+        assert!(!grok.join("bin").exists() && !grok.join("downloads").exists());
+        assert!(grok.join("auth.json").exists());
     }
 
     /// oh-my-pi installs with bun, not npm, into `~/.bun` (`BUN_INSTALL`).

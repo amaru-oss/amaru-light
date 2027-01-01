@@ -328,17 +328,13 @@ async fn missing_cli_is_not_ready() {
 }
 
 #[tokio::test]
-async fn a_missing_manual_cli_is_installed_by_hand() {
+async fn a_missing_cli_without_an_install_command_is_installed_by_hand() {
     let mut missing = shell("true", "true");
     missing.command = "/nonexistent/agent".to_owned();
-    missing.driver = DriverKind::Grok;
-    let grok_missing = readiness(&missing).await;
-    assert!(!grok_missing.ready);
-    assert!(
-        grok_missing.detail.contains("by hand"),
-        "{}",
-        grok_missing.detail
-    );
+    missing.install = Some(Vec::new());
+    let by_hand = readiness(&missing).await;
+    assert!(!by_hand.ready);
+    assert!(by_hand.detail.contains("by hand"), "{}", by_hand.detail);
 }
 
 /// A Claude runtime switched to a cloud back end, with its own `HOME`: the
