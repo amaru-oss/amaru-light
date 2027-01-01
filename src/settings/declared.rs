@@ -111,7 +111,15 @@ fn take(from: &mut Mapping, keys: &[&str]) -> Mapping {
 /// Whether `value` is a daemon file: it declares runtimes, or has a key only
 /// the daemon file has.
 pub fn is_daemon_file(value: &Value) -> bool {
-    let bootstrap = ["state_dir", "web", "gh", "github_host", "guard", "wanaku"];
+    let bootstrap = [
+        "state_dir",
+        "web",
+        "gh",
+        "github_host",
+        "installation_name",
+        "guard",
+        "wanaku",
+    ];
     let paths = value
         .get("projects")
         .and_then(Value::as_sequence)

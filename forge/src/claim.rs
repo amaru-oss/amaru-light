@@ -23,7 +23,8 @@ pub struct Claim {
     /// The id of the installation that holds it, which only that
     /// installation has.
     pub installation: String,
-    /// What people call the installation, `<bot_login>@<host>`.
+    /// What people call the installation, `<bot_login>@<name>`; never who
+    /// holds the claim, which is `installation`.
     pub holder: String,
     /// When it was claimed, as an RFC 3339 time.
     pub since: String,

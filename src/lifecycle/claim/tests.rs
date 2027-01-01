@@ -38,8 +38,34 @@ async fn a_ticket_claims_its_issue_before_it_works() {
     let held = &forge.claims[&key("github-1")];
     let me = fake.svc.store.installation_id().unwrap();
     assert_eq!(held.installation, me);
-    assert!(held.holder.starts_with("amaru@"), "{}", held.holder);
+    // The bot and the start of the installation id: not the host name.
+    assert_eq!(held.holder, format!("amaru@{}", &me[..8]));
     assert!(events(&fake, &ticket).contains(&"CLAIMED".to_owned()));
+}
+
+/// `installation_name` shows instead of the short id; the claim is still
+/// told apart by the whole id.
+#[tokio::test]
+async fn a_claim_shows_the_installation_name_people_chose() {
+    let fake = Fake::with_daemon("", SHARED, "installation_name: build box 1\n").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let forge = fake.forge.state();
+    let held = &forge.claims[&key("github-1")];
+    assert_eq!(held.holder, "amaru@build box 1");
+    assert_eq!(held.installation, fake.svc.store.installation_id().unwrap());
+}
+
+/// Another installation may choose the same name: the claim stays theirs.
+#[tokio::test]
+async fn a_claim_under_the_same_name_from_another_installation_is_theirs() {
+    let fake = Fake::with_daemon("", SHARED, "installation_name: build box 1\n").await;
+    let mut claim = theirs("github-1");
+    claim.holder = "amaru@build box 1".into();
+    fake.forge.state().claims.insert(key("github-1"), claim);
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Cancelled, "{:?}", ticket.reason);
+    assert!(fake.prompts().is_empty(), "no agent turn");
 }
 
 #[tokio::test]

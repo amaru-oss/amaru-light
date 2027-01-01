@@ -513,6 +513,8 @@ export interface DaemonSettings {
   gh: string
   /** The GitHub instance: github.com, or a GitHub Enterprise host. */
   github_host: string
+  /** The name claims show for this installation; null: the start of its id. */
+  installation_name: string | null
   bot_login: string | null
   /** The IANA time zone of dates and times; null: the browser's. */
   timezone: string | null

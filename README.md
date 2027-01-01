@@ -103,8 +103,10 @@ Several installations can share a repository: with `intake.shared_claims: true`
 in the project, a ticket claims its issue with a ref
 (`refs/amaru/claims/github-12`) in the repository before any agent turn, and
 stops when another installation holds it. The claim names its holder as
-`<bot_login>@<host>`, so everyone who can read the repository sees the name of
-the machine Amaru runs on. The bot needs the Write role there;
+`<bot_login>@<name>`: the first characters of the installation id, or the
+`installation_name` of the daemon file. Anyone who can read the repository can
+read the claim and this name; whose claim it is is decided by the whole
+installation id, never by the name. The bot needs the Write role there;
 `amaru doctor` says when it is missing. A finished ticket deletes its claim,
 except when its issue stays open (Jira, `tickets_from`, an analysis): then the
 claim keeps the others off it. `amaru claims owner/name` lists the claims,

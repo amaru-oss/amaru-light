@@ -25,6 +25,9 @@ function Daemon({ info }: { info: Info }) {
       <Setting name="GitHub host" yaml="github_host">
         <Mono value={d.github_host} />
       </Setting>
+      <Setting name="Name in claims" yaml="installation_name">
+        {d.installation_name ?? 'the start of the installation id'}
+      </Setting>
       <Setting name="Bot login">{d.bot_login ?? none}</Setting>
       <Setting name="Time zone">{d.timezone ?? 'the browser’s'}</Setting>
       <Setting name="Web page" yaml="web.listen">

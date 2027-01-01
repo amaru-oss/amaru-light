@@ -596,7 +596,7 @@ export function IntakeFields({ value: p, onChange, disabled }: FieldsProps) {
       <SwitchRow
         id="settings-shared-claims"
         label="Share the repository with other installations"
-        hint="Claim each issue with a ref in the repository before work starts, and leave the issues another Amaru installation holds. The account needs the Write role, and the claim shows this machine's host name to everyone who can read the repository."
+        hint="Claim each issue with a ref in the repository before work starts, and leave the issues another Amaru installation holds. The account needs the Write role. Anyone who can read the repository can read the claim, with the installation’s name (installation_name in the daemon file, or the start of its id)."
         checked={p.intake.shared_claims}
         disabled={disabled}
         onChange={(shared_claims) => set({ shared_claims })}

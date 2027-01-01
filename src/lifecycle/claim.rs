@@ -27,28 +27,29 @@ use serde_json::json;
 pub struct Installation {
     /// Kept in the store; only this installation has it.
     pub id: String,
-    /// What people read: `<bot_login>@<host>`.
+    /// What people read: `<bot_login>@<name>`, the name being
+    /// `installation_name` or else the start of the id.
     pub name: String,
 }
 
 pub fn installation(svc: &Services) -> Result<Installation> {
     let id = svc.store.installation_id()?;
-    let bot = svc.settings.daemon.bot_login.as_deref().unwrap_or("amaru");
+    let daemon = &svc.settings.daemon;
+    let bot = daemon.bot_login.as_deref().unwrap_or("amaru");
+    let shown = daemon
+        .installation_name
+        .clone()
+        .unwrap_or_else(|| id.chars().take(SHORT_ID).collect());
     Ok(Installation {
+        name: format!("{bot}@{shown}"),
         id,
-        name: format!("{bot}@{}", host()),
     })
 }
 
-/// The name of this machine; a placeholder when it has none, which only
-/// makes the claims harder for people to read.
-fn host() -> String {
-    let name = nix::unistd::gethostname()
-        .ok()
-        .and_then(|h| h.into_string().ok());
-    name.filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "unknown-host".into())
-}
+/// The characters of the installation id a claim shows when the installation
+/// has no name: enough to tell installations apart, as a short commit hash
+/// does.
+const SHORT_ID: usize = 8;
 
 impl Job<'_> {
     /// [`hold_claim`](Self::hold_claim), which ends the job when the ticket
