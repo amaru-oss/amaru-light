@@ -241,10 +241,12 @@ impl Job<'_> {
     }
 
     /// Tell the fork issue where its work went: the upstream issue and pull
-    /// request. Only for a ticket from a fork issue. The fork issue only
-    /// learns where the work went: a failure is logged, so that the next
-    /// attempt does not post the upstream note again.
-    async fn tell_fork_issue(&self, upstream: u64) {
+    /// request. Only for a ticket from a fork issue. `again` as for
+    /// [`Self::tell_upstream_issue`]: the fork issue's comments say whether an
+    /// earlier attempt told it. The fork issue only learns where the work
+    /// went: a failure is logged, so that the next attempt does not post the
+    /// upstream note again.
+    async fn tell_fork_issue(&self, upstream: u64, again: bool) {
         if !matches!(self.ticket.kind, Kind::Fork(_)) {
             return;
         }
@@ -254,11 +256,17 @@ impl Job<'_> {
             .upstream_issue()
             .map_or_else(String::new, |n| format!("{repo}#{n} and "));
         let note = format!("Amaru promoted this work upstream: {issue}{repo}#{upstream}.");
-        let told = super::comment_on(self.svc, &self.ticket, &note).await;
-        let what = format!(
-            "{}: cannot comment on the fork issue",
-            self.ticket.reference()
-        );
+        let what = format!("{}: cannot tell the fork issue", self.ticket.reference());
+        let told = if again {
+            said_before(self.svc, self.ticket.forge_item().as_ref(), &note).await
+        } else {
+            Ok(false)
+        };
+        let told = match told {
+            Ok(false) => super::comment_on(self.svc, &self.ticket, &note).await,
+            Ok(true) => Ok(()),
+            Err(e) => Err(e),
+        };
         crate::scheduler::log_err(told, &what);
     }
 
@@ -312,7 +320,7 @@ impl Job<'_> {
             return Ok(());
         }
         self.tell_upstream_issue(upstream, again).await?;
-        self.tell_fork_issue(upstream).await;
+        self.tell_fork_issue(upstream, again).await;
         let issue = self.ticket.upstream_issue();
         let repo = &self.project.repo;
         let d = self.ticket.impl_data_mut_or_err()?;

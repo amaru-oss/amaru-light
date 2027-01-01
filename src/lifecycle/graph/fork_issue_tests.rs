@@ -367,3 +367,28 @@ async fn drafts_again_without_issue_texts_once_the_upstream_issue_exists() {
     assert!(upstream.contains("Fixes #50"), "{upstream}");
     assert_eq!(forge.pr_states[1].ending, Ending::Closed);
 }
+
+/// The daemon stopped after telling the fork issue and before it saved that
+/// the promotion was announced: the next attempt finds both notes and posts
+/// neither again.
+#[tokio::test]
+async fn a_promotion_finished_again_tells_the_fork_issue_once() {
+    let fake = fork_issues().await;
+    let mut ticket = promote_with(&fake, &in_review(&fake).await, DRAFT).await;
+    assert!(ticket.promoted(), "{:?}", ticket.reason);
+    let d = ticket.impl_data_mut_or_err().unwrap();
+    d.promotion.as_deref_mut().unwrap().announced = false;
+    fake.svc.store.save(&mut ticket).unwrap();
+    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+    assert_eq!(job.promoted_already().await.unwrap(), Some(101));
+    let promoted = "Amaru promoted this work upstream: me/app#50 and me/app#101.";
+    let told = fake.forge.comments_on("bot/app", 1);
+    assert_eq!(
+        told.iter().filter(|c| *c == promoted).count(),
+        1,
+        "{told:?}"
+    );
+    let opened = fake.forge.comments_on("me/app", 50);
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert!(stored(&fake, job.ticket()).promotion().unwrap().announced);
+}
