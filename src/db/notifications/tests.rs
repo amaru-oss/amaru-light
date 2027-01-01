@@ -360,7 +360,8 @@ fn keeps_a_read_failure_that_still_repeats() {
 }
 
 /// Undo the migrations since version 16.
-const BACK_TO_16: &str = "DROP INDEX events_moves; DROP TABLE marketplaces;
+const BACK_TO_16: &str =
+    "DROP TABLE dispatch_rules; DROP INDEX events_moves; DROP TABLE marketplaces;
     DROP TABLE plugin_versions;
     DROP TABLE plugins;
     DROP TABLE follow_ups;
