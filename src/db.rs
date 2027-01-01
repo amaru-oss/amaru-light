@@ -324,6 +324,17 @@ fn join<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T
     out
 }
 
+/// A fork-first ticket whose pull request is still inside the fork:
+/// `Ticket::fork_first_unpromoted`, from the implementation payload
+/// (`fork_first`, `promotion.upstream_pr`) and the `kind` column (every fork
+/// issue works on the fork first). Never NULL, so that it can be negated.
+/// Its `pr_number` is a pull request of the fork, not of the ticket's `repo`.
+const IN_FORK: &str = "coalesce(
+    coalesce(json_extract(data, '$.data.goal'), 'implement') = 'implement'
+    AND (json_extract(data, '$.data.fork_first') = 1
+         OR substr(coalesce(kind, ''), 1, 5) = 'fork:')
+    AND json_extract(data, '$.data.promotion.upstream_pr') IS NULL, 0)";
+
 fn terminal_states() -> String {
     State::ALL
         .into_iter()
@@ -691,12 +702,13 @@ impl Store {
 
     /// The unfinished ticket that has pull request `pr` of `repo`, whatever its
     /// own number names: it opened it, adopted it or reviews it. Not ticket
-    /// `but`.
+    /// `but`, and not one whose pull request is still inside the fork
+    /// ([`IN_FORK`]): that number is the fork's.
     pub fn pull_owner(&self, repo: &str, pr: u64, but: i64) -> Result<Option<Ticket>> {
         let sql = format!(
             "SELECT data, version FROM tickets WHERE repo = ?1 COLLATE NOCASE
              AND json_extract(data, '$.pr_number') = ?2 AND id <> ?3
-             AND state NOT IN ({}) ORDER BY id LIMIT 1",
+             AND state NOT IN ({}) AND NOT {IN_FORK} ORDER BY id LIMIT 1",
             terminal_states()
         );
         let row: Option<(String, i64)> = self.with(|c| {
@@ -1065,16 +1077,14 @@ impl Store {
         })
     }
 
-    /// Whether a ticket of `repo`, finished or not, had pull request `pr`.
+    /// Whether a ticket of `repo`, finished or not, had pull request `pr`;
+    /// not one whose pull request is still inside the fork ([`IN_FORK`]).
     pub fn had_pull(&self, repo: &str, pr: u64) -> Result<bool> {
-        self.with(|c| {
-            Ok(c.query_row(
-                "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 COLLATE NOCASE
-                 AND json_extract(data, '$.pr_number') = ?2)",
-                params![repo, pr],
-                |r| r.get(0),
-            )?)
-        })
+        let sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND json_extract(data, '$.pr_number') = ?2 AND NOT {IN_FORK})"
+        );
+        self.with(|c| Ok(c.query_row(&sql, params![repo, pr], |r| r.get(0))?))
     }
 
     /// The latest ticket for the item that is DONE with a pull request, which a
@@ -2729,6 +2739,39 @@ mod tests {
         done.state = State::Done;
         store.save(&mut done).unwrap();
         assert!(store.claim_pr(&adopt("Again".into())).unwrap().is_some());
+    }
+
+    /// A fork-first ticket of `me/app` whose pull request is `bot/app#5`,
+    /// before it is promoted.
+    fn in_fork_pull_5(store: &Store) -> Ticket {
+        let mut ticket = store
+            .claim("me/app", 9, "In the fork", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        ticket.impl_data_mut_or_err().unwrap().fork_first = true;
+        ticket.push_to = Some("bot/app".into());
+        ticket.work_on_pull(5);
+        ticket.state = State::AwaitingReview;
+        store.save(&mut ticket).unwrap();
+        ticket
+    }
+
+    #[test]
+    fn a_pull_request_inside_the_fork_is_not_upstreams() {
+        let (_dir, store) = store();
+        let mut ticket = in_fork_pull_5(&store);
+        assert!(store.pull_owner("me/app", 5, 0).unwrap().is_none());
+        assert!(!store.had_pull("me/app", 5).unwrap());
+        ticket.impl_data_mut_or_err().unwrap().promotion =
+            Some(Box::new(crate::ticket::Promotion {
+                fork_pr: 5,
+                upstream_pr: Some(5),
+                ..Default::default()
+            }));
+        store.save(&mut ticket).unwrap();
+        let owner = store.pull_owner("me/app", 5, 0).unwrap();
+        assert_eq!(owner.map(|t| t.id), Some(ticket.id));
+        assert!(store.had_pull("me/app", 5).unwrap());
     }
 
     #[test]

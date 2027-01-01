@@ -1,6 +1,6 @@
 //! Paging, searching and counting tickets, for the web page.
 
-use super::{Event, Listed, Store, decode, terminal_states};
+use super::{Event, IN_FORK, Listed, Store, decode, terminal_states};
 use crate::ticket::{BuildData, Decided, Kind, Origin, State, Ticket, WaitingOn};
 use anyhow::Result;
 use rusqlite::{params_from_iter, types::Value as Sql};
@@ -120,16 +120,6 @@ fn search(text: &str, args: &mut Vec<Sql>) -> String {
 const OPEN_REQUESTS: &str = "SELECT 1 FROM interventions i
     JOIN workflow_runs r ON r.id = i.run_id
     WHERE r.ticket_id = tickets.id AND i.status = 'open'";
-
-/// A fork-first ticket whose pull request is still inside the fork:
-/// `Ticket::fork_first_unpromoted`, from the implementation payload
-/// (`fork_first`, `promotion.upstream_pr`) and the `kind` column (every fork
-/// issue works on the fork first). Never NULL, so that it can be negated.
-const IN_FORK: &str = "coalesce(
-    coalesce(json_extract(data, '$.data.goal'), 'implement') = 'implement'
-    AND (json_extract(data, '$.data.fork_first') = 1
-         OR substr(coalesce(kind, ''), 1, 5) = 'fork:')
-    AND json_extract(data, '$.data.promotion.upstream_pr') IS NULL, 0)";
 
 /// Whether the row is a discussion: awaiting review, it awaits the user's
 /// next message.
