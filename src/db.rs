@@ -987,16 +987,20 @@ impl Store {
     /// Unfinished tickets stacked on the issue `number` of this kind, as any
     /// of their parents, or following it as a dependency of their integration
     /// branch that is not a parent yet (`Ticket::dependencies`), so that its
-    /// publish wakes them. A child stacks on issues of its own kind
-    /// (`Kind::siblings`), so a fork issue's children are not an upstream
-    /// issue's with the same number. A ticket whose kind is not settled yet
-    /// matches any kind, as in [`Store::open_ticket`]. `json_each` reads a row
+    /// publish wakes them. A child may stack on a ticket of another kind: an
+    /// issue on the pull request ticket that adopted what it depends on, an
+    /// adopted pull request on the issue that owns its base branch. Only fork
+    /// issues stay apart, since their numbers are another repository's: a
+    /// fork issue's children are not an upstream issue's with the same
+    /// number. A ticket whose kind is not settled yet matches any kind, as in
+    /// [`Store::open_ticket`]. `json_each` reads a row
     /// saved with one number as that number, and one saved with null as no
     /// parent.
     pub fn dependents(&self, repo: &str, kind: &Kind, number: u64) -> Result<Vec<Ticket>> {
         let sql = format!(
             "SELECT data, version FROM tickets WHERE repo = ?1 COLLATE NOCASE
-             AND (kind = ?2 OR kind IS NULL)
+             AND (kind IS NULL OR kind = ?2
+                  OR (substr(?2, 1, 5) <> 'fork:' AND substr(kind, 1, 5) <> 'fork:'))
              AND (EXISTS (SELECT 1 FROM json_each(data, '$.stacked_on') WHERE value = ?3)
                   OR EXISTS (SELECT 1 FROM json_each(data, '$.integrating.dependencies') WHERE value = ?3))
              AND state NOT IN ({}) ORDER BY id",
@@ -1746,6 +1750,24 @@ mod tests {
         assert_eq!(found(1), [3]);
         assert_eq!(found(2), [3], "found through its second parent");
         assert!(found(3).is_empty());
+    }
+
+    /// An issue stacked on the pull request ticket that adopted what it
+    /// depends on is that ticket's dependent, and the other way round; a
+    /// fork issue's dependents stay apart.
+    #[test]
+    fn dependents_cross_kinds_except_fork_issues() {
+        let (_dir, store) = store();
+        let mut child = store
+            .claim("me/app", 3, "Child", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        child.stacked_on = vec![50];
+        store.save(&mut child).unwrap();
+        let found = |kind: &Kind| store.dependents("me/app", kind, 50).unwrap().len();
+        assert_eq!(found(&Kind::PullRequest), 1, "an adopted parent");
+        assert_eq!(found(&Kind::GitHub), 1);
+        assert_eq!(found(&Kind::Fork("bot/app".into())), 0, "a fork issue");
     }
 
     #[test]
