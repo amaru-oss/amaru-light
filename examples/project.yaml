@@ -81,7 +81,7 @@ pr_review:
   verdict: false           # true: may approve or request changes instead of only commenting
   # What the reviewers may do. read_only: read the pull request and write only their
   # review, with no network but the model's. Claude Code, Codex and OpenCode can; IBM
-  # Bob, oh-my-pi and Kimi Code cannot, and Codex needs a container that lets it start its sandbox (the review
+  # Bob, oh-my-pi, Kimi Code and Grok Build cannot, and Codex needs a container that lets it start its sandbox (the review
   # says which option when it does not). The MCP servers of a profile, and what Claude
   # Code gets with --settings, still count. full: all their runtime allows.
   access: read_only        # read_only | full

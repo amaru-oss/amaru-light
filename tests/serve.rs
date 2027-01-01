@@ -26,7 +26,7 @@ const BOT_TOKEN: &str = "bot-token-of-simhub";
 const JIRA_TOKEN: &str = "jira-token";
 
 /// What the host may set that must not reach the daemon.
-const UNSET: [&str; 19] = [
+const UNSET: [&str; 20] = [
     "HTTPS_PROXY",
     "https_proxy",
     "ALL_PROXY",
@@ -35,6 +35,7 @@ const UNSET: [&str; 19] = [
     "CODEX_HOME",
     "PI_CODING_AGENT_DIR",
     "KIMI_CODE_HOME",
+    "GROK_HOME",
     "AMARU_CONFIG",
     "AMARU_STATE_DIR",
     "AMARU_LISTEN",
@@ -2089,7 +2090,7 @@ async fn opened_from_the_fork(world: &World, number: u64, ticket: &Value) -> u64
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn every_driver_takes_an_issue_to_a_pull_request() {
-    for driver in ["codex", "bob", "opencode", "omp", "kimi"] {
+    for driver in ["codex", "bob", "opencode", "omp", "kimi", "grok"] {
         let setup = Setup { driver, ..DEFAULT };
         let mut world = World::new(&setup).await;
         let (number, ticket) = world.issue_to_pull_request().await;
@@ -2152,6 +2153,61 @@ async fn kimi_fixes_a_failing_check_in_its_session_with_the_profiles_model() {
 
     shows_what_kimi_did(&world, &ticket).await;
     check_invariants(&world);
+}
+
+/// Grok Build names its session only at the end of a turn: the next turn goes
+/// on in it, with the profile's model, and the ticket shows what the agent did.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn grok_fixes_a_failing_check_in_its_session_with_the_profiles_model() {
+    let mut world = World::new(&Setup {
+        driver: "grok",
+        check: "test -f fixed.txt",
+        runtime: ", args: [\"--always-approve\"]",
+        ..DEFAULT
+    })
+    .await;
+    let fix = json!({ "when": "fix_checks", "files": { "fixed.txt": "fixed\n" } });
+    world.scenario(&json!({ "turns": [fix] }));
+    world.start();
+    let model = "grok-4.6";
+    coder_with_model(&world, "grok", model).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(kinds(&world), ["implement", "fix_checks"]);
+    let turns = world.turns();
+    let print = ["-p", "--output-format", "streaming-json"];
+    let first = [&print[..], &["-m", model], &["--always-approve"]].concat();
+    assert_eq!(turns[0]["args"], json!(first));
+    let resumed = [
+        &print[..],
+        &["-m", model],
+        &["-r", "sess-1"],
+        &["--always-approve"],
+    ]
+    .concat();
+    assert_eq!(turns[1]["args"], json!(resumed));
+
+    shows_what_grok_did(&world, &ticket).await;
+    check_invariants(&world);
+}
+
+/// The ticket of two Grok turns has their texts, and each tool call with its
+/// output, which came on a line of its own.
+async fn shows_what_grok_did(world: &World, ticket: &Value) {
+    let path = format!("/api/tickets/{}/events?after=0", ticket["id"]);
+    let (_, log) = api_json(world, "GET", &path).await;
+    let events = log["events"].as_array().unwrap();
+    let of = |kind: &str| -> Vec<String> {
+        let events = events.iter().filter(|e| e["kind"] == kind);
+        events.map(Value::to_string).collect()
+    };
+    let (texts, tools) = (of("AGENT_TEXT"), of("AGENT_TOOL"));
+    assert_eq!((texts.len(), tools.len()), (4, 2), "{events:#?}");
+    assert!(texts[0].contains("Let me look.") && texts[1].contains("Done."));
+    assert!(tools[0].contains("run_terminal_cmd") && tools[0].contains("README.md"));
 }
 
 /// Make a profile with `model` on `runtime` the project's agent.

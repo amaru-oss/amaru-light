@@ -167,6 +167,7 @@ export const UNATTENDED: Record<Driver, string[]> = {
   omp: [],
   // Kimi's print mode, which the daemon asks for, approves tool calls itself.
   kimi: [],
+  grok: ['--always-approve'],
 }
 
 /** What the runtime form holds. */
@@ -223,6 +224,7 @@ const DRIVER_NAMES: Record<Driver, string> = {
   bob: 'IBM Bob',
   omp: 'oh-my-pi',
   kimi: 'Kimi Code',
+  grok: 'Grok Build',
 }
 
 /** One agent CLI the runtime step offers. */
@@ -241,7 +243,7 @@ export interface RuntimeOption {
 
 /** The runtimes first, then the known CLIs no runtime uses, in the design's order. */
 export function runtimeOptions(runtimes: Runtimes): RuntimeOption[] {
-  const order: Driver[] = ['claude', 'codex', 'opencode', 'omp', 'kimi', 'bob']
+  const order: Driver[] = ['claude', 'codex', 'opencode', 'omp', 'kimi', 'grok', 'bob']
   const configured = runtimes.configured.map((r) => ({
     name: r.name,
     driver: r.driver,

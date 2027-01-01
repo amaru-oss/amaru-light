@@ -610,7 +610,7 @@ export interface LoginStatus {
   key_end?: string
 }
 
-export type Driver = 'claude' | 'codex' | 'bob' | 'opencode' | 'omp' | 'kimi'
+export type Driver = 'claude' | 'codex' | 'bob' | 'opencode' | 'omp' | 'kimi' | 'grok'
 
 /** Why an install failed, and what to do (`Diagnosis` in src/install.rs). */
 export interface Diagnosis {

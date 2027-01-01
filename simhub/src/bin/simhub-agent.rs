@@ -3,7 +3,7 @@
 //!
 //! The daemon runs it as the `command` of an agent. It answers like the CLI
 //! of its driver, which it tells from its arguments (Claude Code, Codex,
-//! IBM Bob, OpenCode, oh-my-pi or Kimi Code): sign-in checks, the event stream and
+//! IBM Bob, OpenCode, oh-my-pi, Kimi Code or Grok Build): sign-in checks, the event stream and
 //! session ids.
 //! What it does on each turn comes from `scenario.json` in the folder named
 //! by `SIMHUB_AGENT`; turns the scenario leaves out get a default.
@@ -44,6 +44,7 @@ enum Driver {
     OpenCode,
     Omp,
     Kimi,
+    Grok,
 }
 
 impl Driver {
@@ -54,8 +55,11 @@ impl Driver {
             Some("run") => Self::Bob,
             // omp always leads with `--mode json`.
             Some("--mode") => Self::Omp,
-            // Claude Code has a `-p` too, but not `--stdin` after it.
+            // Claude Code has a `-p` too, but not `--stdin` after it, and not
+            // Grok's `streaming-json`.
             Some("-p") if args.get(1).is_some_and(|a| a == "--stdin") => Self::Kimi,
+            Some("-p") if args.iter().any(|a| a == "streaming-json") => Self::Grok,
+            Some("whoami") => Self::Grok,
             _ => Self::Claude,
         }
     }
@@ -68,6 +72,7 @@ impl Driver {
             Self::OpenCode => "opencode",
             Self::Omp => "omp",
             Self::Kimi => "kimi",
+            Self::Grok => "grok",
         }
     }
 
@@ -78,6 +83,7 @@ impl Driver {
             Self::Codex => "resume",
             Self::OpenCode => "--session",
             Self::Kimi => "-S",
+            Self::Grok => "-r",
         };
         let at = args.iter().position(|a| a == flag)?;
         args.get(at + 1).cloned()
@@ -250,6 +256,9 @@ fn now() -> Result<i64> {
 /// Whether the CLI is asked for its sign-in, or to sign in: that ends at once, and
 /// whether it is signed in then stays up to the test.
 fn is_about_sign_in(args: &[String]) -> bool {
+    if args.first().is_some_and(|a| a == "whoami") {
+        return true;
+    }
     let pair: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
     matches!(
         pair.as_slice(),
@@ -268,6 +277,10 @@ fn signed_in(dir: &Path, driver: Driver, args: &[String]) -> Result<()> {
             return Ok(());
         }
         println!("Not logged in");
+        // Match the real Grok CLI: `whoami` ends well and says it in words.
+        if driver == Driver::Grok {
+            return Ok(());
+        }
         std::process::exit(1);
     }
     println!("Logged in to {}", driver.name());
@@ -294,7 +307,7 @@ fn mcp_servers(driver: Driver, args: &[String]) -> Value {
         Driver::Bob => std::env::var("HOME")
             .ok()
             .and_then(|h| std::fs::read_to_string(format!("{h}/.bob/settings/mcp.json")).ok()),
-        Driver::Codex | Driver::Kimi => None,
+        Driver::Codex | Driver::Kimi | Driver::Grok => None,
     };
     let Some(config) = config.and_then(|c| serde_json::from_str::<Value>(&c).ok()) else {
         return Value::Null;
@@ -572,6 +585,7 @@ fn emit_start(driver: Driver, session: &str) {
         Driver::Omp => json!({ "type": "session", "id": session }),
         // The session comes only at the end of the turn.
         Driver::Kimi => json!({ "role": "meta", "type": "system.version", "version": "2.11.1" }),
+        Driver::Grok => json!({ "type": "thought", "data": "Working." }),
     };
     println!("{line}");
     if driver == Driver::Claude {
@@ -626,6 +640,7 @@ fn emit(out: &Out<'_>, error: Option<&str>) {
         ],
         Driver::Omp => omp_end(text, error.is_some()),
         Driver::Kimi => kimi_end(session, error),
+        Driver::Grok => grok_end(session, error),
     };
     for line in lines {
         println!("{line}");
@@ -665,6 +680,35 @@ fn kimi_end(session: &str, error: Option<&str>) -> Vec<Value> {
         json!({ "role": "assistant", "content": "Done." }),
         json!({ "role": "meta", "type": "session.resume_hint", "session_id": session,
                 "command": format!("kimi -r {session}") }),
+    ]);
+    lines
+}
+
+/// A tool call with its output, the last message and the session of a Grok
+/// turn. A failed one ends with `error` and names no session.
+fn grok_end(session: &str, error: Option<&str>) -> Vec<Value> {
+    let mut lines = vec![
+        json!({ "type": "text", "data": "Let me look." }),
+        json!({
+            "type": "tool_call", "toolCallId": "look", "title": "Bash", "kind": "execute",
+            "status": "in_progress", "toolName": "run_terminal_cmd",
+            "rawInput": { "command": "ls" }, "content": [], "locations": []
+        }),
+        json!({
+            "type": "tool_call_update", "toolCallId": "look", "status": "completed",
+            "content": [], "rawOutput": "README.md\n", "locations": []
+        }),
+    ];
+    if let Some(error) = error {
+        lines.push(json!({ "type": "error", "message": error }));
+        return lines;
+    }
+    lines.extend([
+        json!({ "type": "text", "data": "Done." }),
+        json!({
+            "type": "end", "stopReason": "end_turn", "sessionId": session,
+            "num_turns": 1, "total_cost_usd": 0.01
+        }),
     ]);
     lines
 }

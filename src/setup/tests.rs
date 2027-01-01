@@ -153,6 +153,25 @@ async fn installs_kimi_instructions_in_its_data_dir() {
     assert_eq!(read(data.join("AGENTS.md")), "Open the PR.\n");
 }
 
+#[tokio::test]
+async fn installs_grok_instructions_in_its_rules_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data = dir.path().join("grok");
+    std::fs::write(dir.path().join("grok.md"), "Open the PR.\n").unwrap();
+    let default = agent("one", "grok", &home, "    instructions: grok.md\n");
+    let moved = format!(
+        "{}      GROK_HOME: {}\n    instructions: grok.md\n",
+        agent("two", "grok", &home, ""),
+        data.display()
+    );
+    let s = services(dir.path(), &format!("{default}{moved}"));
+    assert_eq!(prepare(&s).await, 0);
+    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
+    assert_eq!(read(home.join(".grok/rules/amaru.md")), "Open the PR.\n");
+    assert_eq!(read(data.join("rules/amaru.md")), "Open the PR.\n");
+}
+
 #[test]
 fn a_missing_instructions_file_or_empty_step_fails_at_load() {
     let dir = tempfile::tempdir().unwrap();

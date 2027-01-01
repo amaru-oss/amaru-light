@@ -55,13 +55,16 @@ pub struct Cli {
 
 /// The package manager a CLI is installed with from the page: npm, or bun for a
 /// CLI whose npm bin runs through bun (oh-my-pi's is a `#!/usr/bin/env bun`
-/// script that Node cannot run). A fact of the CLI, so the install code asks for
+/// script that Node cannot run). [`Manual`] is a CLI with no npm or bun
+/// package: the operator installs it, and the page offers no install command
+/// unless the runtime sets one. A fact of the CLI, so the install code asks for
 /// it instead of matching on the driver; the command lines and prefix live in
 /// `amaru-support` (`npm`, `bun`), which this crate does not depend on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Installer {
     Npm,
     Bun,
+    Manual,
 }
 
 /// Where a CLI reads its user-wide instructions.
@@ -86,9 +89,9 @@ pub struct Refusal {
     pub advice: &'static str,
 }
 
-/// Every agent CLI the Runtime contract offers. omp ([`OMP`]) and Kimi Code
-/// ([`KIMI`]) are daemon-only drivers until the contract names them, so they are
-/// not in this list.
+/// Every agent CLI the Runtime contract offers. omp ([`OMP`]), Kimi Code
+/// ([`KIMI`]) and Grok Build ([`GROK`]) are daemon-only drivers until the
+/// contract names them, so they are not in this list.
 pub const ALL: [&Cli; 4] = [&CLAUDE, &CODEX, &BOB, &OPENCODE];
 
 pub const CLAUDE: Cli = Cli {
@@ -325,4 +328,39 @@ pub const KIMI: Cli = Cli {
     read_only: None,
     cloud: &[],
     installer: Installer::Npm,
+};
+
+/// Grok Build. A daemon-only driver like [`OMP`] and [`KIMI`]: the Runtime
+/// contract has no `grok` kind yet, so this is kept out of [`ALL`].
+pub const GROK: Cli = Cli {
+    kind: "grok",
+    name: "grok",
+    vendor: "SpaceXSI",
+    // Installed with the official script, not npm or bun.
+    package: "",
+    notice: Some("Grok Build is SpaceXSI's software; its use is subject to SpaceXSI's terms."),
+    // The device flow: it prints a URL and a code, and waits.
+    login: &["login", "--device-auth"],
+    // It reads a key from `XAI_API_KEY` instead.
+    key_login: &[],
+    // Signed out, it still exits 0 and says so in words.
+    status: &["whoami"],
+    signed_out: Some("not logged in"),
+    logout: &["logout"],
+    // Its configuration, credentials and sessions.
+    account_variable: "GROK_HOME",
+    account_without: &[],
+    // User-wide rules are every `*.md` in `$GROK_HOME/rules/`.
+    instructions: Instructions {
+        variable: Some("GROK_HOME"),
+        dir: ".grok",
+        file: "rules/amaru.md",
+    },
+    reasoning_effort: true,
+    endpoint: false,
+    // Plan mode, tool allowlists and the sandbox are not yet shown to be
+    // enough for a read-only review.
+    read_only: None,
+    cloud: &[],
+    installer: Installer::Manual,
 };

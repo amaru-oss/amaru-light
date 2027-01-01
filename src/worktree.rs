@@ -1113,6 +1113,7 @@ fn steers_a_review(path: &str) -> bool {
         ".bobrules",
         ".omp",
         ".kimi-code",
+        ".grok",
         ".amaru",
         ".gitattributes",
         ".gitmodules",

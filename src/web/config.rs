@@ -279,7 +279,15 @@ fn suggested(web: &Web) -> Vec<String> {
             names.push(account.token_env.to_owned());
         }
     }
-    names.extend(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "BOB_API_KEY"].map(String::from));
+    names.extend(
+        [
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "BOB_API_KEY",
+            "XAI_API_KEY",
+        ]
+        .map(String::from),
+    );
     names.dedup();
     names
 }

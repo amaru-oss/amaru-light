@@ -9,6 +9,9 @@
 //!
 //! oh-my-pi is the exception: its npm bin runs through bun, so it installs
 //! with `bun install --global` into `~/.bun` (`BUN_INSTALL`) instead.
+//!
+//! Grok Build has no npm or bun package: the operator installs it, and the
+//! page offers no install command unless the runtime sets one.
 
 use crate::{
     login::{self, LoginView, Logins, Then},
@@ -27,6 +30,7 @@ const fn prefix_var(agent: &AgentSettings) -> &'static str {
     match agent.driver.cli().installer {
         Installer::Npm => npm::PREFIX_VARIABLE,
         Installer::Bun => bun::PREFIX_VARIABLE,
+        Installer::Manual => "",
     }
 }
 
@@ -82,6 +86,7 @@ fn install_prefix(agent: &AgentSettings) -> Option<PathBuf> {
     match agent.driver.cli().installer {
         Installer::Npm => npm::prefix(var),
         Installer::Bun => bun::prefix(var),
+        Installer::Manual => None,
     }
 }
 
@@ -228,6 +233,7 @@ pub fn diagnose_start(agent: &AgentSettings, error: &anyhow::Error) -> Diagnosis
     let (kind, tool) = match agent.driver.cli().installer {
         Installer::Npm => ("npm_missing", "npm (Node.js)"),
         Installer::Bun => ("bun_missing", "bun (https://bun.sh)"),
+        Installer::Manual => ("failed", "the CLI"),
     };
     Diagnosis {
         kind,
@@ -302,6 +308,10 @@ mod tests {
         );
         assert_eq!(a.driver.cli().notice, None);
         assert!(DriverKind::Bob.cli().notice.unwrap().contains("license"));
+        a.driver = DriverKind::Grok;
+        assert!(a.install_command().is_empty());
+        assert!(a.uninstall_command().is_empty());
+        assert_eq!(install_prefix(&a), None);
     }
 
     /// oh-my-pi installs with bun, not npm, into `~/.bun` (`BUN_INSTALL`).

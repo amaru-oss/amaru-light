@@ -31,7 +31,7 @@ const MAX_SECRET: usize = 16 * 1024;
 
 /// Variables a secret may not set: they would change how every process the
 /// daemon starts runs, or the daemon's own access.
-const RESERVED: [&str; 11] = [
+const RESERVED: [&str; 12] = [
     "PATH",
     "HOME",
     "USER",
@@ -43,6 +43,7 @@ const RESERVED: [&str; 11] = [
     "OPENCODE_CONFIG_DIR",
     "PI_CODING_AGENT_DIR",
     "KIMI_CODE_HOME",
+    "GROK_HOME",
 ];
 
 /// A runtime as the page sends it: the rest of [`AgentSettings`] (the sign-in

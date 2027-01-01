@@ -24,7 +24,7 @@
 
 A personal daemon that turns GitHub issues, or Jira issues, into pull
 requests. It claims issues, works each one in a single agent CLI session
-(Claude Code, Codex, IBM Bob, OpenCode, oh-my-pi or Kimi Code), runs the project's checks, opens a pull
+(Claude Code, Codex, IBM Bob, OpenCode, oh-my-pi, Kimi Code or Grok Build), runs the project's checks, opens a pull
 request and keeps fixing it from review feedback and CI until you merge it.
 It never merges.
 
@@ -39,8 +39,8 @@ In the container, agents reach their HTTP MCP servers through a bundled
 [Wanaku](https://github.com/wanaku-ai/wanaku) gateway, which records every
 call in an audit log; `AMARU_WANAKU=0` turns it off. While it is on, every
 agent gets every enabled HTTP server, whatever its role links: the links
-narrow a turn's servers only with Wanaku off. Kimi Code gets no MCP servers
-from Amaru yet.
+narrow a turn's servers only with Wanaku off. Kimi Code and Grok Build get no
+MCP servers from Amaru yet.
 
 ```text
 claim → QUEUED → PREPARING → IMPLEMENTING → CHECKING → SELF_REVIEW → PUBLISHING

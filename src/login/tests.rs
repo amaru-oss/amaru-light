@@ -161,6 +161,12 @@ async fn reports_the_status() {
         assert_eq!(found.signed_in, Some(signed_in), "{driver:?}");
         assert_eq!(found.detail, "No authenticated integrations");
     }
+    // Grok's `whoami` ends well either way, and says it in words.
+    let mut grok = shell("true", "echo 'Not logged in: no credentials'");
+    grok.driver = DriverKind::Grok;
+    let found = status(&grok).await;
+    assert_eq!(found.signed_in, Some(false));
+    assert_eq!(found.detail, "Not logged in: no credentials");
     let mut missing = shell("true", "true");
     missing.command = "/nonexistent/agent".to_owned();
     assert_eq!(status(&missing).await.signed_in, None);
@@ -200,6 +206,12 @@ fn defaults_follow_the_driver() {
     assert!(agent.key_login_args().is_empty());
     assert!(agent.status_args().is_empty());
     assert!(agent.logout_args().is_empty());
+    // Grok has a device flow, and `whoami` tells who is signed in.
+    agent.driver = DriverKind::Grok;
+    assert_eq!(agent.login_args(), ["login", "--device-auth"]);
+    assert!(agent.key_login_args().is_empty());
+    assert_eq!(agent.status_args(), ["whoami"]);
+    assert_eq!(agent.logout_args(), ["logout"]);
 }
 
 #[test]

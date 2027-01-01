@@ -310,6 +310,7 @@ impl AgentSettings {
             .unwrap_or_else(|| match self.driver.cli().installer {
                 Installer::Npm => npm::install(self.package()),
                 Installer::Bun => bun::install(self.package()),
+                Installer::Manual => Vec::new(),
             })
     }
 
@@ -321,6 +322,7 @@ impl AgentSettings {
             .unwrap_or_else(|| match self.driver.cli().installer {
                 Installer::Npm => npm::uninstall(self.package()),
                 Installer::Bun => bun::uninstall(self.package()),
+                Installer::Manual => Vec::new(),
             })
     }
 
@@ -387,16 +389,19 @@ pub enum DriverKind {
     Omp,
     /// Kimi Code, the `kimi` CLI.
     Kimi,
+    /// Grok Build, the `grok` CLI.
+    Grok,
 }
 
 impl DriverKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Claude,
         Self::Codex,
         Self::Bob,
         Self::OpenCode,
         Self::Omp,
         Self::Kimi,
+        Self::Grok,
     ];
 }
 

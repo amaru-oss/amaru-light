@@ -1373,6 +1373,7 @@ fn ours(wt: &Path) {
         ".mcp.json",
         ".omp/mcp.json",
         ".kimi-code/mcp.json",
+        ".grok/rules/amaru.md",
         ".agent/SYSTEM.md",
     ] {
         assert!(!wt.join(gone).exists(), "{gone}");
@@ -1389,6 +1390,7 @@ async fn a_pull_request_to_read_configures_no_agent() {
     let change = format!(
         "echo theirs > AGENTS.md; mkdir -p docs/.codex; echo x > docs/.codex/config.toml
          for d in .omp .kimi-code; do mkdir -p $d; echo x > $d/mcp.json; done
+         mkdir -p .grok/rules; echo x > .grok/rules/amaru.md
          mkdir -p .agent; echo x > .agent/SYSTEM.md
          echo x > docs/Claude.md; echo x > .mcp.json; echo x > docs/guide.md
          mkdir -p 'a\"b'; echo x > 'a\"b/CLAUDE.md'
