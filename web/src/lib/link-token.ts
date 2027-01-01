@@ -5,7 +5,8 @@ export function splitToken(hash: string): { token: string | null; hash: string }
   const at = hash.indexOf('?')
   if (at < 0) return { token: null, hash }
   const parts = hash.slice(at + 1).split('&')
-  const token = new URLSearchParams(hash.slice(at)).get('token')
+  // A + is a plus and not a space: a token written by hand may have one.
+  const token = new URLSearchParams(hash.slice(at).replaceAll('+', '%2B')).get('token')
   // The others stay as they are written: the router reads them.
   const others = parts.filter((part) => !part.startsWith('token='))
   const search = others.length > 0 ? `?${others.join('&')}` : ''

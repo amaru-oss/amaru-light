@@ -155,7 +155,8 @@ can only reach the repositories it works on.
 
 The bot's page asks for its token once per browser. A link that ends with
 `#/?token=<token>`, or `#/tickets/7?token=<token>`, signs in by itself: the page
-keeps the token and takes it out of the address.
+keeps the token and takes it out of the address. Write `&`, `#` and `%` in a
+token URL-encoded.
 
 ## Safety
 

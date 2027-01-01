@@ -6,6 +6,10 @@ test('a link that signs in gives its token and keeps its page', () => {
   expect(splitToken('#/tickets/7?token=a%2Bb')).toEqual({ token: 'a+b', hash: '#/tickets/7' })
 })
 
+test('a plus in a token stays one', () => {
+  expect(splitToken('#/?token=a+b/c==').token).toBe('a+b/c==')
+})
+
 test('the other parameters stay as they are written', () => {
   const link = splitToken('#/tickets?state=%22OPEN%22&token=abc&page=2')
   expect(link).toEqual({ token: 'abc', hash: '#/tickets?state=%22OPEN%22&page=2' })
