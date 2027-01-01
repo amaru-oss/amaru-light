@@ -959,9 +959,7 @@ async fn handle_feedback(
     if feedback.is_empty() {
         // The comments it waited on are gone: deleted, or no longer from a
         // reviewer. The next ones start a wait of their own.
-        if ticket.review_quiet.wait.take().is_some() {
-            svc.store.save(&mut ticket)?;
-        }
+        end_wait(svc, &mut ticket)?;
         return Ok(ticket);
     }
     if has_new_feedback(&ticket, &feedback) {
@@ -975,6 +973,14 @@ async fn handle_feedback(
         stall(svc, project, &mut ticket, &feedback).await?;
     }
     Ok(ticket)
+}
+
+/// End the ticket's wait for reviewers, if it has one, and save it then.
+fn end_wait(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    if ticket.review_quiet.wait.take().is_some() {
+        svc.store.save(ticket)?;
+    }
+    Ok(())
 }
 
 /// The feedback without its merge conflict while a stacked ticket waits for a
@@ -1019,10 +1025,7 @@ async fn take_new(
     if Box::pin(super::rerun::awaited(svc, ticket, head, feedback)).await? {
         // The feedback is nothing but failed checks: no comment the wait was
         // for is pending any more.
-        if ticket.review_quiet.wait.take().is_some() {
-            svc.store.save(ticket)?;
-        }
-        return Ok(());
+        return end_wait(svc, ticket);
     }
     acknowledge(svc, project, ticket, feedback).await;
     let period = quiet_period(project);
