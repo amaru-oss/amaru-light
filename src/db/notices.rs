@@ -133,7 +133,9 @@ fn config(table: &str) -> Option<Config> {
         | "profile_resources" | "agent_choices" => Config::Agents,
         "mcp_servers" | "role_mcp_servers" | "profile_mcp_servers" => Config::Mcp,
         "plugins" | "plugin_versions" | "marketplaces" => Config::Plugins,
-        "workflows" | "workflow_versions" | "project_workflows" => Config::Workflows,
+        "workflows" | "workflow_versions" | "project_workflows" | "dispatch_rules" => {
+            Config::Workflows
+        }
         "secrets" => Config::Secrets,
         _ => return None,
     })

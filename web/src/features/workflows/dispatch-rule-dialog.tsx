@@ -142,8 +142,8 @@ export function DispatchRuleDialog({
             label="Authors"
             value={form.authors}
             onChange={(authors) => set({ authors })}
-            placeholder="renovate-bot, dependabot"
-            hint="GitHub logins separated by commas; empty is anyone."
+            placeholder="renovate[bot], dependabot[bot]"
+            hint="GitHub logins separated by commas; an app's ends in [bot]. Empty is anyone."
             mono
           />
           <TextField

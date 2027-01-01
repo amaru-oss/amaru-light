@@ -536,3 +536,81 @@ async fn adopts_only_so_many_in_a_poll_and_the_rest_at_the_next() {
     scheduler.dispatch_pulls().await.unwrap();
     assert_eq!(adopted(&fake), opened);
 }
+
+/// Two changes of one pull request asking for the same action share the
+/// tries: giving up one does not start the count again for the other.
+#[tokio::test]
+async fn gives_up_once_for_two_changes_that_ask_the_same() {
+    let fake = Fake::new("").await;
+    let rules = [
+        rule(PullEvent::Opened, RuleAction::Takeover),
+        labeled_rule("deps", RuleAction::Takeover),
+    ];
+    let scheduler = watching(&fake, &rules, &[]).await;
+    fake.push_pull(301, "new.txt", "new").await;
+    fake.update_pull(301, |p| p.labels = vec!["deps".into()]);
+    let tries = usize::try_from(MAX_TRIES).unwrap();
+    let failures = 4 * tries;
+    fake.forge.state().pr_failures = failures;
+    for _ in 0..3 * tries {
+        scheduler.dispatch_pulls().await.unwrap();
+    }
+    assert_eq!(adopted(&fake), NONE);
+    let left = fake.forge.state().pr_failures;
+    assert_eq!(failures - left, tries, "tried {} times", failures - left);
+}
+
+/// A skip label, such as `amaru:hold`, keeps the rules off a pull request
+/// until it is taken off, as it keeps the intakes off.
+#[tokio::test]
+async fn a_skip_label_holds_the_adoption_until_it_goes() {
+    let fake = Fake::new("").await;
+    let rules = [rule(PullEvent::Opened, RuleAction::Takeover)];
+    let scheduler = watching(&fake, &rules, &[]).await;
+    fake.push_pull(301, "new.txt", "new").await;
+    fake.update_pull(301, |p| p.labels = vec!["AMARU:HOLD".into()]);
+    scheduler.dispatch_pulls().await.unwrap();
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(adopted(&fake), NONE, "held");
+    fake.update_pull(301, |p| p.labels.clear());
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(adopted(&fake), [301]);
+}
+
+/// While the agents cannot work, the first listing still sets what was open,
+/// so that what opens meanwhile is adopted once they can, not taken for the
+/// baseline.
+#[tokio::test]
+async fn sets_the_baseline_while_the_agents_cannot_work() {
+    let fake = Fake::new("").await;
+    fake.push_pull(300, "old.txt", "old").await;
+    let rules = [rule(PullEvent::Opened, RuleAction::Takeover)];
+    fake.svc.store.set_dispatch_rules("me/app", &rules).unwrap();
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let agents = fake.svc.project_agents(project).unwrap();
+    for agent in &agents {
+        let detail = "signed out".to_owned();
+        fake.svc.sign_ins.reject(agent, "nobody", detail, None);
+    }
+    assert!(!scheduler.can_work(project));
+    scheduler.dispatch_pulls().await.unwrap();
+    fake.push_pull(301, "new.txt", "new").await;
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(adopted(&fake), NONE, "the agents cannot work");
+    assert_eq!(fake.forge.state().listings, 1, "only the baseline");
+
+    fake.svc.sign_ins.signed_in_again("nobody");
+    for agent in &agents {
+        let ready = crate::login::Readiness {
+            ready: true,
+            detail: String::new(),
+            checked_at: crate::db::now(),
+            cloud_fingerprint: None,
+        };
+        fake.svc.sign_ins.record(agent, "nobody", ready);
+    }
+    assert!(scheduler.can_work(project));
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(adopted(&fake), [301]);
+}

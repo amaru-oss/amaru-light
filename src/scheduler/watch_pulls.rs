@@ -70,6 +70,12 @@ pub(super) struct Watch {
 }
 
 impl Watch {
+    /// Forget the failed claims of pull request `number` of `repo` (lower case).
+    fn forget_failures(&mut self, repo: &str, number: u64) {
+        self.failed
+            .retain(|(r, n, ..), _| r != repo || *n != number);
+    }
+
     /// Forget what was tried on the pull requests of `repo` (lower case) that
     /// are no longer open: `open` are the numbers of those that are.
     fn keep_open(&mut self, repo: &str, open: &HashSet<u64>) {
@@ -300,9 +306,11 @@ impl Scheduler {
                 lock(&self.watched)
                     .seen
                     .remove(&project.repo.to_lowercase());
-            } else if self.can_work(project) {
+            } else if self.can_work(project) || !self.has_baseline(project) {
                 // Else what happens meanwhile is told at the first poll that
-                // can work.
+                // can work. The first listing claims nothing, so it sets the
+                // baseline even while the agents cannot work: what opens
+                // meanwhile is then told, not taken for the baseline.
                 let svc = &svc;
                 let left = &mut left;
                 self.watch(&mut Turn {
@@ -315,6 +323,12 @@ impl Scheduler {
             }
         }
         Ok(())
+    }
+
+    /// Whether the open pull requests of `project` were listed once already.
+    fn has_baseline(&self, project: &ProjectSettings) -> bool {
+        let key = project.repo.to_lowercase();
+        lock(&self.watched).seen.contains_key(&key)
     }
 
     /// List the open pull requests of the project and act on what happened to
@@ -362,6 +376,11 @@ impl Scheduler {
                     break;
                 }
             }
+            if now.as_ref() != was {
+                // Its changes are over: what failed on them is not counted on.
+                let key = turn.project.repo.to_lowercase();
+                lock(&self.watched).forget_failures(&key, pull.number);
+            }
             if let Some(now) = now {
                 seen.insert(pull.number, now);
             }
@@ -379,15 +398,18 @@ impl Scheduler {
             log(&format!("{what}: a dispatch rule ignores it"));
             return Ok(Acted::Done);
         }
+        // Kept until the label is taken off, as the intakes never claim what
+        // one of them is on.
+        if super::reviews::skipped(turn.project, &pull.labels) {
+            return Ok(Acted::Again);
+        }
         if let Some(taken) = turn.taken(pull)? {
             return Ok(leave(taken, change, &what));
         }
         let key = turn.project.repo.to_lowercase();
         let attempt = (key, pull.number, pull.head_sha.clone(), rule.action);
-        if lock(&self.watched).refused.contains(&attempt) {
-            let why = "the bot cannot push to it at this head";
-            log(&format!("{what}: not adopted: {why}"));
-            return Ok(Acted::Done);
+        if let Some(acted) = self.tried_already(&attempt, &what) {
+            return Ok(acted);
         }
         if *turn.left == 0 {
             return Ok(Acted::Again);
@@ -395,6 +417,20 @@ impl Scheduler {
         *turn.left -= 1;
         let claim = adopt(turn, rule, pull, change).await;
         Ok(self.settle(attempt, claim, &what))
+    }
+
+    /// What to do with `attempt` when it was tried already: a refused babysit
+    /// is not asked again, and a claim given up is not tried again while
+    /// another change of the pull request asks for the same.
+    fn tried_already(&self, attempt: &Attempt, what: &str) -> Option<Acted> {
+        let watch = lock(&self.watched);
+        if watch.refused.contains(attempt) {
+            let why = "the bot cannot push to it at this head";
+            log(&format!("{what}: not adopted: {why}"));
+            return Some(Acted::Done);
+        }
+        let given_up = watch.failed.get(attempt).is_some_and(|&t| t >= MAX_TRIES);
+        given_up.then_some(Acted::Done)
     }
 
     /// Remember how the claim of `attempt` went: a refusal holds at this head,
@@ -414,6 +450,8 @@ impl Scheduler {
             }
             Claim::Failed => {
                 log(&format!("{what}: given up after {tries} failed claims"));
+                // Kept, so that another change asking the same gives up too.
+                watch.failed.insert(attempt, tries);
                 Acted::Done
             }
         }
