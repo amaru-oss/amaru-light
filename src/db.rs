@@ -1200,7 +1200,8 @@ impl Store {
     ///   request still has on the forge (`retarget_pending`);
     /// - a cancelled ticket stacked on it with a pull request of its own:
     ///   cancelling leaves that pull request open, and deleting its base
-    ///   would close it. Not when the branch is in a fork (`in_fork`): no
+    ///   would close it. When the branch is in a fork (`in_fork`), only one
+    ///   whose pull request is still inside the fork ([`IN_FORK`]): no
     ///   upstream pull request can be based on it;
     /// - a cancelled ticket on the same branch claimed after `merged`: the
     ///   branch holds its unmerged work.
@@ -1216,7 +1217,7 @@ impl Store {
                (state NOT IN ({terminal}) AND (json_extract(data, '$.branch') = ?2
                   OR json_extract(data, '$.base') = ?2
                   OR json_extract(data, '$.retarget_pending') = ?2))
-               OR (state = ?4 AND NOT ?5 AND json_extract(data, '$.pr_number') IS NOT NULL
+               OR (state = ?4 AND (NOT ?5 OR {IN_FORK}) AND json_extract(data, '$.pr_number') IS NOT NULL
                   AND (json_extract(data, '$.base') = ?2
                        OR json_extract(data, '$.retarget_pending') = ?2))
                OR (state = ?4 AND id > ?3 AND json_extract(data, '$.branch') = ?2)))",
@@ -1911,6 +1912,25 @@ mod tests {
         child.clear_pr();
         store.save(&mut child).unwrap();
         assert!(!in_use(&store));
+    }
+
+    /// A cancelled ticket stacked on a branch of the fork keeps it while its
+    /// pull request is still inside the fork, which deleting its base closes.
+    #[test]
+    fn a_fork_branch_is_in_use_by_a_cancelled_pull_request_inside_the_fork() {
+        let (_dir, store) = store();
+        let branch = "amaru/1-fix";
+        let (parent, mut child) = merged_and(&store, 2);
+        child.base = Some(branch.into());
+        child.work_on_pull(101);
+        child.state = State::Cancelled;
+        store.save(&mut child).unwrap();
+        let in_fork = |s: &Store| s.branch_in_use("me/app", branch, parent.id, true).unwrap();
+        assert!(!in_fork(&store));
+        child.impl_data_mut_or_err().unwrap().fork_first = true;
+        child.push_to = Some("bot/app".into());
+        store.save(&mut child).unwrap();
+        assert!(in_fork(&store));
     }
 
     #[test]
