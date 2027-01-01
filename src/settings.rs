@@ -928,6 +928,12 @@ pub struct ReviewSettings {
     /// comment to a review request.
     #[serde(default = "yes")]
     pub rerequest: bool,
+    /// How long a reviewer's single comments wait for more before a round
+    /// starts: each new one restarts the wait, which lasts an hour at most. A
+    /// review that approves or asks for changes, a failed check and guidance
+    /// do not wait. `0` starts the round at the first comment.
+    #[serde(default = "default_quiet_period")]
+    pub quiet_period: Span,
 }
 
 impl Default for ReviewSettings {
@@ -943,8 +949,13 @@ impl Default for ReviewSettings {
             resolve_threads: false,
             reaction: Reaction::default(),
             rerequest: true,
+            quiet_period: default_quiet_period(),
         }
     }
+}
+
+const fn default_quiet_period() -> Span {
+    Span::secs(10 * 60)
 }
 
 const fn yes() -> bool {
@@ -1677,6 +1688,10 @@ fn validate_project_itself(project: &ProjectSettings) -> Result<()> {
     {
         bail!("review.reviewer_agent is required for other_agent");
     }
+    if project.review.quiet_period.0 > std::time::Duration::from_secs(3_600) {
+        // A wait for reviewers lasts an hour at most (`lifecycle::quiet`).
+        bail!("{repo}: review.quiet_period is at most 1h");
+    }
     validate_effort(project)?;
     validate_workspace(project)?;
     if let Some(jira) = &project.jira {
@@ -1777,6 +1792,7 @@ mod tests {
         assert_eq!(project.review.self_review, SelfReview::Off);
         assert!(project.review.respond);
         assert!(project.review.rerequest);
+        assert_eq!(project.review.quiet_period, Span::secs(600));
         assert_eq!(project.review.reaction, Reaction::ThumbsUp);
         assert_eq!(
             project.workspace.keep_blocked,
@@ -1903,6 +1919,15 @@ mod tests {
         let low = format!("{PROJECT}effort:\n  default: max\n  max: lite\n");
         let err = load(DAEMON, &low).unwrap_err().to_string();
         assert!(err.contains("effort.max"), "{err}");
+    }
+
+    #[test]
+    fn refuses_a_quiet_period_over_an_hour() {
+        let long = format!("{PROJECT}review: {{quiet_period: 61m}}\n");
+        let err = load(DAEMON, &long).unwrap_err().to_string();
+        assert!(err.contains("review.quiet_period"), "{err}");
+        let hour = format!("{PROJECT}review: {{quiet_period: 1h}}\n");
+        assert!(load(DAEMON, &hour).is_ok());
     }
 
     #[test]
