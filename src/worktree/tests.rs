@@ -1373,11 +1373,28 @@ fn ours(wt: &Path) {
         ".mcp.json",
         ".omp/mcp.json",
         ".kimi-code/mcp.json",
+        ".grok/rules/amaru.md",
         ".agent/SYSTEM.md",
     ] {
         assert!(!wt.join(gone).exists(), "{gone}");
     }
     assert!(wt.join("docs/guide.md").exists());
+}
+
+/// Files a pull request adds that would configure an agent, plus a hook and
+/// a quoted path.
+fn agent_config_change(elsewhere: &Path) -> String {
+    format!(
+        "echo theirs > AGENTS.md; mkdir -p docs/.codex; echo x > docs/.codex/config.toml
+         for d in .omp .kimi-code; do mkdir -p $d; echo x > $d/mcp.json; done
+         mkdir -p .grok/rules; echo x > .grok/rules/amaru.md
+         mkdir -p .agent; echo x > .agent/SYSTEM.md
+         echo x > docs/Claude.md; echo x > .mcp.json; echo x > docs/guide.md
+         mkdir -p 'a\"b'; echo x > 'a\"b/CLAUDE.md'
+         mkdir -p hooks; echo 'touch hooked' > hooks/post-checkout; chmod +x hooks/post-checkout
+         rm -r .claude; ln -s '{0}' .claude; ln -s '{0}' .amaru",
+        elsewhere.display()
+    )
 }
 
 #[tokio::test]
@@ -1386,16 +1403,7 @@ async fn a_pull_request_to_read_configures_no_agent() {
     agent_rules(dir.path()).await;
     let elsewhere = dir.path().join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
-    let change = format!(
-        "echo theirs > AGENTS.md; mkdir -p docs/.codex; echo x > docs/.codex/config.toml
-         for d in .omp .kimi-code; do mkdir -p $d; echo x > $d/mcp.json; done
-         mkdir -p .agent; echo x > .agent/SYSTEM.md
-         echo x > docs/Claude.md; echo x > .mcp.json; echo x > docs/guide.md
-         mkdir -p 'a\"b'; echo x > 'a\"b/CLAUDE.md'
-         mkdir -p hooks; echo 'touch hooked' > hooks/post-checkout; chmod +x hooks/post-checkout
-         rm -r .claude; ln -s '{0}' .claude; ln -s '{0}' .amaru",
-        elsewhere.display()
-    );
+    let change = agent_config_change(&elsewhere);
     let head = open_pull(dir.path(), &change).await;
     ws.fetch_pull(&target, 7).await.unwrap();
     let hooks = ["config", "core.hooksPath", "hooks"];

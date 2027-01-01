@@ -38,6 +38,7 @@ fn account_dirs_stay_under_the_state_dir() {
         "PI_CODING_AGENT_DIR"
     );
     assert_eq!(DriverKind::Kimi.cli().account_variable, "KIMI_CODE_HOME");
+    assert_eq!(DriverKind::Grok.cli().account_variable, "GROK_HOME");
 }
 
 #[test]

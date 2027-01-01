@@ -9,6 +9,9 @@
 //!
 //! oh-my-pi is the exception: its npm bin runs through bun, so it installs
 //! with `bun install --global` into `~/.bun` (`BUN_INSTALL`) instead.
+//!
+//! Grok Build has no npm or bun package: the operator installs it, and the
+//! page offers no install command unless the runtime sets one.
 
 use crate::{
     login::{self, LoginView, Logins, Then},
@@ -22,11 +25,12 @@ use std::{ffi::OsString, path::PathBuf, process::Stdio, sync::Arc};
 
 /// The environment variable that moves where the installer puts global packages
 /// (`NPM_CONFIG_PREFIX` for npm, `BUN_INSTALL` for bun): the one Amaru sets to
-/// the default prefix.
-const fn prefix_var(agent: &AgentSettings) -> &'static str {
+/// the default prefix. `None` for a CLI the operator installs by hand.
+const fn prefix_var(agent: &AgentSettings) -> Option<&'static str> {
     match agent.driver.cli().installer {
-        Installer::Npm => npm::PREFIX_VARIABLE,
-        Installer::Bun => bun::PREFIX_VARIABLE,
+        Installer::Npm => Some(npm::PREFIX_VARIABLE),
+        Installer::Bun => Some(bun::PREFIX_VARIABLE),
+        Installer::Manual => None,
     }
 }
 
@@ -47,8 +51,10 @@ pub fn start(
     };
     let mut cmd = login::program(program, args, &agent.env);
     cmd.stdin(Stdio::null());
-    if let Some(prefix) = install_prefix(agent) {
-        cmd.env(prefix_var(agent), prefix);
+    if let Some(prefix) = install_prefix(agent)
+        && let Some(var) = prefix_var(agent)
+    {
+        cmd.env(var, prefix);
     }
     let then = set_up_after(instructions, name, agent);
     Ok(installs.run_then(name, &mut cmd, Some(then))?.view().into())
@@ -82,6 +88,7 @@ fn install_prefix(agent: &AgentSettings) -> Option<PathBuf> {
     match agent.driver.cli().installer {
         Installer::Npm => npm::prefix(var),
         Installer::Bun => bun::prefix(var),
+        Installer::Manual => None,
     }
 }
 
@@ -137,8 +144,10 @@ pub fn uninstall(installs: &Logins, name: &str, agent: &AgentSettings) -> Result
     };
     let mut cmd = login::program(program, args, &agent.env);
     cmd.stdin(Stdio::null());
-    if let Some(prefix) = install_prefix(agent) {
-        cmd.env(prefix_var(agent), prefix);
+    if let Some(prefix) = install_prefix(agent)
+        && let Some(var) = prefix_var(agent)
+    {
+        cmd.env(var, prefix);
     }
     Ok(installs.run(name, &mut cmd)?.view().into())
 }
@@ -195,13 +204,16 @@ fn denied(agent: &AgentSettings) -> Diagnosis {
         || "the prefix that is set".to_owned(),
         |p| p.display().to_string(),
     );
+    let hint = match prefix_var(agent) {
+        Some(var) => format!(
+            "Let the user that runs the daemon write to {prefix}, or set {var} in the runtime's env to a directory it owns, then install again."
+        ),
+        None => "Let the user that runs the daemon write to the directory the log above names, or change the runtime's install command, then install again.".to_owned(),
+    };
     Diagnosis {
         kind: "permission",
         summary: "the installer could not write where it installs: this is an installation problem, not a sign-in problem.".to_owned(),
-        hint: format!(
-            "Let the user that runs the daemon write to {prefix}, or set {} in the runtime's env to a directory it owns, then install again.",
-            prefix_var(agent)
-        ),
+        hint,
     }
 }
 
@@ -212,13 +224,16 @@ fn not_on_path(agent: &AgentSettings) -> Diagnosis {
             "The install finished, but {} is not on the PATH the daemon gives the CLI.",
             agent.command
         ),
-        hint: format!(
-            "Add the installer's bin directory ({}/bin) to PATH, or set the runtime's command to the full path.",
-            install_prefix(agent).map_or_else(
-                || "the install prefix".to_owned(),
-                |p| p.display().to_string()
-            )
-        ),
+        hint: match install_prefix(agent) {
+            Some(prefix) => format!(
+                "Add the installer's bin directory ({}/bin) to PATH, or set the runtime's command to the full path.",
+                prefix.display()
+            ),
+            None => format!(
+                "Add the directory of {} to PATH, or set the runtime's command to the full path.",
+                agent.command
+            ),
+        },
     }
 }
 
@@ -228,6 +243,7 @@ pub fn diagnose_start(agent: &AgentSettings, error: &anyhow::Error) -> Diagnosis
     let (kind, tool) = match agent.driver.cli().installer {
         Installer::Npm => ("npm_missing", "npm (Node.js)"),
         Installer::Bun => ("bun_missing", "bun (https://bun.sh)"),
+        Installer::Manual => ("failed", "the CLI"),
     };
     Diagnosis {
         kind,
@@ -302,6 +318,13 @@ mod tests {
         );
         assert_eq!(a.driver.cli().notice, None);
         assert!(DriverKind::Bob.cli().notice.unwrap().contains("license"));
+        a.driver = DriverKind::Grok;
+        assert!(a.install_command().is_empty());
+        assert!(a.uninstall_command().is_empty());
+        assert_eq!(install_prefix(&a), None);
+        assert!(!denied(&a).hint.contains("set  in"));
+        assert!(denied(&a).hint.contains("directory the log above names"));
+        assert!(!denied(&a).hint.contains("prefix that is set"));
     }
 
     /// oh-my-pi installs with bun, not npm, into `~/.bun` (`BUN_INSTALL`).

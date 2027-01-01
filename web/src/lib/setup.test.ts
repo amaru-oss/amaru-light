@@ -168,6 +168,7 @@ describe('runtime options', () => {
       available('codex', 'codex', true),
       available('kimi', 'kimi', true),
       available('omp', 'omp', true),
+      available('grok', 'grok', true),
     ],
   }
 
@@ -178,6 +179,7 @@ describe('runtime options', () => {
       'Codex',
       'oh-my-pi',
       'Kimi Code',
+      'Grok Build',
       'IBM Bob',
     ])
     expect(defaultOption(options)).toBe('codex')
@@ -185,6 +187,7 @@ describe('runtime options', () => {
     // omp runs unattended with no extra flags (its default approval is yolo).
     expect(options[2]).toMatchObject({ name: 'omp', args: [] })
     expect(options[3]).toMatchObject({ name: 'kimi', args: [] })
+    expect(options[4]).toMatchObject({ name: 'grok', args: ['--always-approve'] })
   })
 
   it('prefers a runtime that exists', () => {

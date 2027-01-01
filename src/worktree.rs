@@ -1096,7 +1096,7 @@ async fn start_over(worktree: &Path, head: &str) -> Result<()> {
 /// how to show a change: `* -diff` in `.gitattributes` hides the changed lines,
 /// and `ignore = all` in `.gitmodules` a changed submodule.
 fn steers_a_review(path: &str) -> bool {
-    const NAMES: [&str; 19] = [
+    const NAMES: [&str; 20] = [
         "agents.md",
         "agents.override.md",
         "claude.md",
@@ -1113,6 +1113,7 @@ fn steers_a_review(path: &str) -> bool {
         ".bobrules",
         ".omp",
         ".kimi-code",
+        ".grok",
         ".amaru",
         ".gitattributes",
         ".gitmodules",

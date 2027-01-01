@@ -4184,6 +4184,29 @@ async fn two_kimi_accounts_keep_separate_data_directories() {
 }
 
 #[tokio::test]
+async fn two_grok_accounts_keep_separate_data_directories() {
+    use crate::agents::{AccountSpec, SignInMethod};
+    let fake = Fake::new("").await;
+    for name in ["Work", "Home"] {
+        let spec = AccountSpec {
+            name: name.into(),
+            driver: crate::settings::DriverKind::Grok,
+            method: SignInMethod::Browser,
+        };
+        fake.svc.store.create_account(&spec).unwrap();
+        // The runtime's own directory gives way to the account's.
+        let mut settings = fake.svc.settings.agent("claude").unwrap().clone();
+        settings.driver = crate::settings::DriverKind::Grok;
+        let shared = ("GROK_HOME".to_owned(), "/shared".to_owned());
+        settings.env.extend([shared]);
+        let id = name.to_lowercase();
+        fake.svc.use_account(&mut settings, &id).unwrap();
+        let own = format!("accounts/{id}");
+        assert!(settings.env["GROK_HOME"].ends_with(&own));
+    }
+}
+
+#[tokio::test]
 async fn two_opencode_accounts_keep_separate_sign_ins_under_shared_xdg() {
     use crate::agents::{AccountSpec, SignInMethod};
     let fake = Fake::new("").await;
@@ -9212,7 +9235,7 @@ async fn a_first_turn_that_ran_out_of_time_is_tried_again_with_its_guidance() {
     assert!(fake.prompts()[2].contains("You are working on issue"));
 }
 
-/// A CLI that names its session at the end of a turn, as Kimi Code does, leaves
+/// A CLI that names its session at the end of a turn, as Kimi Code and Grok Build do, leaves
 /// nothing to resume: the ticket does not say that it was resumed.
 #[tokio::test]
 async fn a_turn_that_ran_out_of_time_without_a_session_says_it_was_not_resumed() {

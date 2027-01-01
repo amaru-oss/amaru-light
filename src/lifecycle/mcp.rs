@@ -158,8 +158,8 @@ impl Services {
 
 /// `choice`, if `agent`'s runtime takes the gateway. One that cannot gets
 /// none: in a turn with a profile it says why; one without keeps its own
-/// configuration (`None`), as before Wanaku. (Kimi Code takes none;
-/// IBM Bob keeps it in its own settings file.)
+/// configuration (`None`), as before Wanaku. (Kimi Code and Grok Build take
+/// none; IBM Bob keeps it in its own settings file.)
 fn runtime_takes(mut choice: McpChoice, agent: &Agent) -> Option<McpChoice> {
     if let Some((key, why)) = agent.mcp(&choice.set).skipped.into_iter().next() {
         if !choice.set.exclusive {

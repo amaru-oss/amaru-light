@@ -8,6 +8,7 @@ mod bob;
 mod claude;
 mod cli;
 mod codex;
+mod grok;
 mod kimi;
 mod limit;
 pub mod mcp;

@@ -224,11 +224,39 @@ pub async fn status(agent: &AgentSettings) -> LoginStatus {
         Ok(Err(e)) => (None, format!("cannot run {}: {e}", agent.command)),
         Err(_) => (None, format!("{} did not answer in time", agent.command)),
     };
+    let (signed_in, detail) = with_api_key(agent, signed_in, detail);
     LoginStatus {
         signed_in,
         detail: tail(detail.trim(), 2_000),
         identity: Identity::default(),
     }
+}
+
+/// How to get a missing CLI onto the daemon: from the page when it offers
+/// an install, otherwise by hand on the daemon's host.
+pub fn how_to_install(agent: &AgentSettings, on_page: &'static str) -> &'static str {
+    if agent.install_command().is_empty() {
+        "install it by hand on the daemon's host"
+    } else {
+        on_page
+    }
+}
+
+/// A CLI whose status command still reports signed out when only its API key
+/// is set is signed in when that key is present.
+fn with_api_key(
+    agent: &AgentSettings,
+    signed_in: Option<bool>,
+    detail: String,
+) -> (Option<bool>, String) {
+    if signed_in == Some(false)
+        && says_signed_out(agent.driver, &detail)
+        && let Some(var) = agent.driver.cli().api_key
+        && env_value(agent, var).is_some()
+    {
+        return (Some(true), format!("using {var}"));
+    }
+    (signed_in, detail)
 }
 
 /// Whether the output of the driver's status command says that nobody is
@@ -280,8 +308,9 @@ async fn installed_readiness(agent: &AgentSettings) -> (bool, String) {
         return (
             false,
             format!(
-                "{} is not installed; install it on the Agents page",
-                agent.command
+                "{} is not installed; {}",
+                agent.command,
+                how_to_install(agent, "install it on the Agents page")
             ),
         );
     }

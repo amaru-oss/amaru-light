@@ -172,6 +172,28 @@ async fn reports_the_status() {
     );
 }
 
+#[tokio::test]
+async fn grok_whoami_and_an_api_key() {
+    // Grok's `whoami` ends well either way, and says it in words.
+    let mut grok = shell("true", "echo 'Not logged in: no credentials'");
+    grok.driver = DriverKind::Grok;
+    let found = status(&grok).await;
+    assert_eq!(found.signed_in, Some(false));
+    assert_eq!(found.detail, "Not logged in: no credentials");
+    // `whoami` still says signed out when only `XAI_API_KEY` is set.
+    grok.env
+        .insert("XAI_API_KEY".into(), "xai-made-up-key-wxyz".into());
+    let keyed = status(&grok).await;
+    assert_eq!(keyed.signed_in, Some(true));
+    assert_eq!(keyed.detail, "using XAI_API_KEY");
+    // A status command that fails is not a signed-out answer: the key
+    // must not hide it.
+    grok.login_status = Some(vec!["-c".to_owned(), "echo boom; exit 1".to_owned()]);
+    let failed = status(&grok).await;
+    assert_eq!(failed.signed_in, Some(false));
+    assert!(failed.detail.contains("boom"), "{}", failed.detail);
+}
+
 #[test]
 fn defaults_follow_the_driver() {
     let mut agent = shell("", "");
@@ -200,6 +222,12 @@ fn defaults_follow_the_driver() {
     assert!(agent.key_login_args().is_empty());
     assert!(agent.status_args().is_empty());
     assert!(agent.logout_args().is_empty());
+    // Grok has a device flow, and `whoami` tells who is signed in.
+    agent.driver = DriverKind::Grok;
+    assert_eq!(agent.login_args(), ["login", "--device-auth"]);
+    assert!(agent.key_login_args().is_empty());
+    assert_eq!(agent.status_args(), ["whoami"]);
+    assert_eq!(agent.logout_args(), ["logout"]);
 }
 
 #[test]
@@ -268,6 +296,18 @@ async fn an_agent_is_ready_only_when_signed_in() {
     let opencode_none = readiness(&opencode).await;
     assert!(!opencode_none.ready);
     assert_eq!(opencode_none.detail, "No authenticated integrations");
+    missing_cli_is_not_ready().await;
+    let no_command = {
+        let mut a = shell("true", "true");
+        a.login_status = Some(Vec::new());
+        a
+    };
+    let no_check = readiness(&no_command).await;
+    assert!(no_check.ready);
+    assert_eq!(no_check.detail, "no status command is set");
+}
+
+async fn missing_cli_is_not_ready() {
     let mut missing = shell("true", "true");
     missing.command = "/nonexistent/agent".to_owned();
     let not_installed = readiness(&missing).await;
@@ -277,17 +317,28 @@ async fn an_agent_is_ready_only_when_signed_in() {
         "{}",
         not_installed.detail
     );
+    assert!(
+        not_installed.detail.contains("Agents page"),
+        "{}",
+        not_installed.detail
+    );
     // Even with its status check turned off, a missing CLI cannot work.
     missing.login_status = Some(Vec::new());
     assert!(!readiness(&missing).await.ready);
-    let no_command = {
-        let mut a = shell("true", "true");
-        a.login_status = Some(Vec::new());
-        a
-    };
-    let no_check = readiness(&no_command).await;
-    assert!(no_check.ready);
-    assert_eq!(no_check.detail, "no status command is set");
+}
+
+#[tokio::test]
+async fn a_missing_manual_cli_is_installed_by_hand() {
+    let mut missing = shell("true", "true");
+    missing.command = "/nonexistent/agent".to_owned();
+    missing.driver = DriverKind::Grok;
+    let grok_missing = readiness(&missing).await;
+    assert!(!grok_missing.ready);
+    assert!(
+        grok_missing.detail.contains("by hand"),
+        "{}",
+        grok_missing.detail
+    );
 }
 
 /// A Claude runtime switched to a cloud back end, with its own `HOME`: the

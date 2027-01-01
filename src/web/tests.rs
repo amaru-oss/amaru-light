@@ -513,10 +513,10 @@ async fn discovers_known_runtimes_and_reports_missing_ones() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);
     let (_, list) = call(&app, get("/api/runtimes")).await;
-    // Codex, Bob, OpenCode, omp and Kimi are known but have no runtime.
+    // Codex, Bob, OpenCode, omp, Kimi and Grok are known but have no runtime.
     let available = list["available"].as_array().unwrap();
     let names: Vec<_> = available.iter().map(|a| &a["name"]).collect();
-    assert_eq!(names, ["codex", "bob", "opencode", "omp", "kimi"]);
+    assert_eq!(names, ["codex", "bob", "opencode", "omp", "kimi", "grok"]);
     let (status, _) = call(&app, get("/api/runtimes/nope")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = call(&app, get("/api/runtimes/claude/install")).await;
@@ -555,6 +555,19 @@ async fn lists_kimi_as_an_available_cli_with_its_makers_package() {
     let install = kimi["install_command"].as_str().unwrap();
     assert!(install.starts_with("npm install --global"), "{install}");
     assert!(install.ends_with("@moonshot-ai/kimi-code"), "{install}");
+}
+
+#[tokio::test]
+async fn lists_grok_as_an_available_cli_installed_by_hand() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, list) = call(&app, get("/api/runtimes")).await;
+    let grok = &list["available"].as_array().unwrap()[5];
+    assert_eq!(grok["name"], "grok");
+    assert_eq!(grok["provider"], "SpaceXSI");
+    assert_eq!(grok["package"], "");
+    assert!(grok["install_command"].is_null());
+    assert!(grok["uninstall_command"].is_null());
 }
 
 #[tokio::test]
