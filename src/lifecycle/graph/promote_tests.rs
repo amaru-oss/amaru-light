@@ -664,3 +664,32 @@ async fn retried_after_its_upstream_pull_request_closed_works_in_the_fork() {
     assert_eq!(fake.forge.state().prs.len(), 3, "no other upstream one");
     assert!(actions::promote(&fake.svc, ticket.id, "me").is_ok());
 }
+
+/// Promote fails on a GitHub error before the upstream pull request opens, and
+/// a person cancels the ticket, then retries it: the new run has none of the
+/// approved drafts, so it goes back to the review wait, and Promote works
+/// from there.
+#[tokio::test]
+async fn cancelled_during_promote_and_retried_can_be_promoted_again() {
+    let fake = fork_first().await;
+    let ticket = to_approval(&fake, &in_review(&fake).await).await;
+    fake.forge.state().fail_once.push("open_pr");
+    let id = request(&fake, &ticket).id;
+    answer(&fake.svc, id, &json!({"approved": true}), "me")
+        .await
+        .unwrap();
+    let mut job = crate::lifecycle::Job::new(&fake.svc, stored(&fake, &ticket), None).unwrap();
+    assert!(
+        job.drive().await.is_err(),
+        "the upstream pull request fails"
+    );
+    assert!(!stored(&fake, &ticket).promoted());
+    actions::cancel(&fake.svc, ticket.id).await.unwrap();
+    let ticket = actions::retry(&fake.svc, ticket.id).await.unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.pr(), pr("bot/app", 100));
+    let ticket = approve(&fake, &to_approval(&fake, &ticket).await).await;
+    assert!(ticket.promoted(), "{:?}", ticket.reason);
+    assert_eq!(ticket.pr(), pr("me/app", 101));
+}
