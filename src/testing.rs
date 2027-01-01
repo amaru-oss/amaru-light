@@ -340,6 +340,9 @@ pub struct ForgeState {
     pub reactions: Vec<String>,
     /// The CI runs `ci_run` knows, by id.
     pub ci_runs: std::collections::BTreeMap<u64, CiRun>,
+    /// When set, the repository the runs of `ci_runs` belong to: `ci_run` and
+    /// `rerun_failed_jobs` find none of them in another, as GitHub does.
+    pub ci_runs_repo: Option<String>,
     /// The newest run of each workflow on the base branch. Their status is
     /// here and not in `ci_runs`.
     pub builds: Vec<Build>,
@@ -1081,6 +1084,14 @@ fn refuse_bad_fork(target: &Target, fork_unusable: bool) -> Result<()> {
 }
 
 impl ForgeState {
+    /// Whether the runs of `ci_runs` can be found in `repo` (`ci_runs_repo`).
+    fn ci_run_in(&self, repo: &str) -> Result<()> {
+        match &self.ci_runs_repo {
+            Some(theirs) if !theirs.eq_ignore_ascii_case(repo) => Err(not_found()),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether this read of a pull request fails (`pr_failures`).
     fn fail_pr(&mut self) -> bool {
         let fails = self.pr_failures > 0;
@@ -1309,14 +1320,16 @@ impl Forge for FakeForge {
             reviews: state.submitted.clone(),
         })
     }
-    async fn ci_run(&self, _: &str, run: u64) -> Result<CiRun> {
+    async fn ci_run(&self, repo: &str, run: u64) -> Result<CiRun> {
         let state = self.state();
+        state.ci_run_in(repo)?;
         state.ci_runs.get(&run).copied().context("no such run")
     }
     /// Like GitHub, takes only a completed run, and lists its failed checks no
     /// more: the new try reports its own.
-    async fn rerun_failed_jobs(&self, _: &str, run: u64) -> Result<()> {
+    async fn rerun_failed_jobs(&self, repo: &str, run: u64) -> Result<()> {
         let mut state = self.state();
+        state.ci_run_in(repo)?;
         if let Some(message) = state.rerun_error.clone() {
             return Err(Refused {
                 status: 403,
