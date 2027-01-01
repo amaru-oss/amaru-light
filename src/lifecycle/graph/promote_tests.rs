@@ -693,3 +693,22 @@ async fn cancelled_during_promote_and_retried_can_be_promoted_again() {
     assert!(ticket.promoted(), "{:?}", ticket.reason);
     assert_eq!(ticket.pr(), pr("me/app", 101));
 }
+
+/// A fork whose base branch has commits upstream lacks (a pull request merged
+/// inside the fork) cannot be brought up to upstream: the ticket blocks at
+/// once with what a person must do, instead of resting and retrying.
+#[tokio::test]
+async fn a_diverged_fork_blocks_the_pull_request_inside_it() {
+    let fake = fork_first().await;
+    let target = Target {
+        upstream: "me/app".into(),
+        fork: Some("bot/app".into()),
+    };
+    fake.forge.ensure_fork(&target).await.unwrap();
+    fake.fork_commit("fork.txt", "mine\n").await;
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked, "{:?}", ticket.reason);
+    let reason = ticket.reason.unwrap_or_default();
+    assert!(reason.contains("reset it to upstream's main"), "{reason}");
+    assert!(fake.forge.state().prs.is_empty());
+}

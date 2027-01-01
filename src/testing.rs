@@ -2101,6 +2101,23 @@ impl Fake {
         !args[0].contains("--resume") && args[1..].iter().all(|a| a.contains("--resume sess-1"))
     }
 
+    /// Commit `content` to `file` on `main` of the fork `bot/app`, which
+    /// upstream then lacks: as a pull request merged inside the fork would.
+    pub async fn fork_commit(&self, file: &str, content: &str) {
+        let root = self.dir.path();
+        let (bare, work) = (root.join("remotes/bot/app.git"), root.join("fork-work"));
+        if !work.exists() {
+            let (bare, work) = (bare.to_string_lossy(), work.to_string_lossy());
+            git(root, &["clone", "-q", &bare, &work]).await;
+        }
+        git(&work, &["pull", "-q"]).await;
+        std::fs::write(work.join(file), content).unwrap();
+        git(&work, &["add", file]).await;
+        let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        git(&work, &[&id[..], &["commit", "-qm", "fork only"]].concat()).await;
+        git(&work, &["push", "-q", "origin", "main"]).await;
+    }
+
     /// Commit `content` to `file` on `main` of the upstream repository, as
     /// another pull request that merged would.
     pub async fn upstream_commit(&self, file: &str, content: &str) {
@@ -2468,21 +2485,6 @@ mod tests {
 
     /// Commit `content` to `file` on `main` of the fork `bot/app`, as
     /// someone pushing to it.
-    async fn commit_on_fork(fake: &Fake, file: &str, content: &str) {
-        let root = fake.dir.path();
-        let (bare, work) = (root.join("remotes/bot/app.git"), root.join("fork-work"));
-        if !work.exists() {
-            let (bare, work) = (bare.to_string_lossy(), work.to_string_lossy());
-            git(root, &["clone", "-q", &bare, &work]).await;
-        }
-        git(&work, &["pull", "-q"]).await;
-        std::fs::write(work.join(file), content).unwrap();
-        git(&work, &["add", file]).await;
-        let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
-        git(&work, &[&id[..], &["commit", "-qm", "fork only"]].concat()).await;
-        git(&work, &["push", "-q", "origin", "main"]).await;
-    }
-
     /// A fake with the fork `bot/app` of `me/app`, and the fork's bare
     /// repository.
     async fn forked() -> (Fake, PathBuf) {
@@ -2528,7 +2530,7 @@ mod tests {
     #[tokio::test]
     async fn a_diverged_fork_blocks_on_every_call_and_keeps_its_commit() {
         let (fake, fork) = forked().await;
-        commit_on_fork(&fake, "fork.txt", "mine\n").await;
+        fake.fork_commit("fork.txt", "mine\n").await;
         fake.upstream_commit("new.txt", "new\n").await;
         blocks_twice(&fake, &fork).await;
     }
@@ -2537,7 +2539,7 @@ mod tests {
     async fn a_fork_ahead_but_not_behind_blocks_too() {
         // Its own commits would show in a pull request from it.
         let (fake, fork) = forked().await;
-        commit_on_fork(&fake, "fork.txt", "mine\n").await;
+        fake.fork_commit("fork.txt", "mine\n").await;
         blocks_twice(&fake, &fork).await;
     }
 

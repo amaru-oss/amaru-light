@@ -1694,7 +1694,15 @@ impl Job<'_> {
         let target = self.pr_target();
         if self.pr_in_fork() {
             let base = &self.project.base_branch;
-            self.svc.forge.sync_fork(&target.upstream, base).await?;
+            // Only a person can reset a diverged fork's branch: block at once
+            // instead of retrying.
+            if let Err(e) = self.svc.forge.sync_fork(&target.upstream, base).await {
+                return Err(if e.is::<crate::forge::ForkDiverged>() {
+                    blocked(format!("{e:#}"))
+                } else {
+                    e
+                });
+            }
         }
         self.ensure_pr(&target, branch).await
     }

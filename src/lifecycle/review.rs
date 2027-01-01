@@ -897,7 +897,7 @@ async fn retry_fork_close(
 fn merged_in_fork(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     let own = ticket.pr().context("ticket has no pull request")?;
     let reason = format!(
-        "the pull request {}#{} was merged inside the fork, which takes nothing upstream; press Promote to open the upstream pull request",
+        "the pull request {}#{} was merged inside the fork, which takes nothing upstream; press Promote to open the upstream pull request, and reset the fork's base branch to upstream's, or the next pull request inside the fork cannot be opened",
         own.repo, own.number
     );
     if ticket.reason.as_deref() == Some(reason.as_str()) {
