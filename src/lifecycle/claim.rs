@@ -18,7 +18,7 @@ use crate::{
         claim::{self, Claim, Claimed},
     },
     scheduler::log_err,
-    ticket::{State, Ticket},
+    ticket::{Origin, State, Ticket},
 };
 use anyhow::{Result, bail};
 use serde_json::json;
@@ -133,9 +133,8 @@ impl Job<'_> {
     /// Another installation, or a person, holds the issue. A ticket that has
     /// not started stops before any work, without a word on the issue, which
     /// is theirs: it is cancelled as a person's cancel ends it. One with work
-    /// here already (a branch, a worktree or a pull request, as after a retry)
-    /// is blocked with the holder's name instead, so that a person decides
-    /// whose work goes on.
+    /// here already ([`started_here`](Self::started_here)) is blocked with the
+    /// holder's name instead, so that a person decides whose work goes on.
     async fn lose_claim(&mut self, held: &Claim) -> Result<()> {
         let holder = if held.holder.is_empty() {
             "someone else"
@@ -150,18 +149,38 @@ impl Job<'_> {
         let reason = format!("claimed by {holder}{since}");
         let payload = json!({ "claim": held.name, "holder": held.holder, "since": held.since });
         self.note_event("CLAIM_LOST", &payload);
-        let t = &self.ticket;
-        if t.pr().is_some() || t.branch.is_some() || t.worktree.is_some() {
+        if self.started_here()? {
             self.log(&format!("{reason}, with work here already; blocked"));
             return Err(blocked(format!(
-                "{reason}, after this installation started on the issue: release the claim \
-                 (`amaru claims release {}`) to go on here, or cancel the ticket",
-                held.name
+                "{reason}, after this installation started on the issue. Releasing the claim \
+                 (`amaru claims release {} {}`) lets the ticket go on here; cancelling the \
+                 ticket leaves the issue to them",
+                self.project.repo, held.name
             )));
         }
         self.log(&format!("{reason}; stopped"));
         self.ticket.reason = Some(reason);
         Box::pin(self.end_cancelled()).await
+    }
+
+    /// Whether the ticket has work here: a worktree, a workflow run, or a
+    /// branch or pull request of its own, as after a retry. An adopted ticket
+    /// is queued with the pull request and the branch it adopts, so only a
+    /// worktree or a run counts for it.
+    fn started_here(&self) -> Result<bool> {
+        let t = &self.ticket;
+        if t.worktree.is_some() {
+            return Ok(true);
+        }
+        let query = crate::db::RunQuery {
+            ticket: Some(t.id),
+            limit: 1,
+            ..crate::db::RunQuery::default()
+        };
+        if self.svc.store.runs(&query)?.1 > 0 {
+            return Ok(true);
+        }
+        Ok(t.origin != Origin::Adopted && (t.pr().is_some() || t.branch.is_some()))
     }
 }
 

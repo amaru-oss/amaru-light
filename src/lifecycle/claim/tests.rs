@@ -318,9 +318,39 @@ async fn a_ticket_with_work_here_is_blocked_when_another_installation_claims_its
         reason.starts_with("claimed by amaru-bot@elsewhere since 2027-01-01T09:00:00Z"),
         "{reason}"
     );
+    // It says what happens, which the guard does not take for an injection,
+    // and the command works as written.
+    crate::testing::assert_indicative(reason);
+    assert!(
+        reason.contains("`amaru claims release me/app github-1`"),
+        "{reason}"
+    );
     assert!(ticket.pr().is_some(), "the pull request stays");
     assert_eq!(ticket.claim, None);
     assert!(events(&fake, &ticket).contains(&"CLAIM_LOST".to_owned()));
     let forge = fake.forge.state();
     assert_eq!(forge.claims[&key("github-1")], theirs("github-1"));
+}
+
+/// Two installations adopted the same pull request: this one lost its claim
+/// on its first job. Queued with the pull request and its branch, it has not
+/// started, so it is cancelled without a word or a label on the pull request,
+/// which the other installation works on.
+#[tokio::test]
+async fn an_adopted_pull_request_claimed_elsewhere_is_cancelled_quietly() {
+    let fake = shared().await;
+    let name = crate::forge::claim::pull_request(100);
+    fake.forge.state().claims.insert(key(&name), theirs(&name));
+    let adopted = crate::lifecycle::tests::adopt_pr_on(&fake).await;
+    assert!(
+        adopted.pr().is_some() && adopted.branch.is_some(),
+        "queued with them"
+    );
+    let ticket = drive(&fake, adopted).await;
+    assert_eq!(ticket.state, State::Cancelled, "{:?}", ticket.reason);
+    assert!(fake.prompts().is_empty(), "no agent turn");
+    let forge = fake.forge.state();
+    assert!(forge.comments.is_empty(), "{:?}", forge.comments);
+    assert!(forge.labels.is_empty(), "{:?}", forge.labels);
+    assert_eq!(forge.claims[&key(&name)], theirs(&name));
 }

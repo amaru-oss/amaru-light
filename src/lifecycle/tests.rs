@@ -5194,7 +5194,7 @@ async fn a_tickets_from_item_gets_screened_context() {
     assert!(fake.prompts()[0].contains("- issue-comments.md"));
 }
 
-async fn adopt_pr_on(fake: &Fake) -> Ticket {
+pub(super) async fn adopt_pr_on(fake: &Fake) -> Ticket {
     fake.forge.add_pr(crate::forge::NewPullRequest {
         branch: "fix-bug".into(),
         base: "main".into(),
