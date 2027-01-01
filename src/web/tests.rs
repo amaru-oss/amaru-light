@@ -558,7 +558,7 @@ async fn lists_kimi_as_an_available_cli_with_its_makers_package() {
 }
 
 #[tokio::test]
-async fn lists_grok_as_an_available_cli_installed_by_hand() {
+async fn lists_grok_as_an_available_cli_with_an_install_button() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);
     let (_, list) = call(&app, get("/api/runtimes")).await;
@@ -566,8 +566,9 @@ async fn lists_grok_as_an_available_cli_installed_by_hand() {
     assert_eq!(grok["name"], "grok");
     assert_eq!(grok["provider"], "SpaceXSI");
     assert_eq!(grok["package"], "");
-    assert!(grok["install_command"].is_null());
-    assert!(grok["uninstall_command"].is_null());
+    let install = grok["install_command"].as_str().unwrap();
+    assert!(install.contains("x.ai/cli/unified/install.sh"));
+    assert!(grok["uninstall_command"].is_string());
 }
 
 #[tokio::test]

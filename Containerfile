@@ -85,10 +85,11 @@ FROM registry.fedoraproject.org/fedora-minimal:45
 # Node.js and npm install the agent CLIs from the web page's Agents page:
 # Amaru does not ship the CLIs themselves. Kimi Code needs Node.js 24.15 or
 # later, and Fedora's unversioned `nodejs` is still 22.
+# Grok Build's install script needs `awk`.
 # `wanaku-server` links OpenSSL 3 (`openssl3-libs`).
 RUN microdnf install -y --setopt=install_weak_deps=0 ca-certificates gh git-core openssh-clients shadow-utils \
         bash diffutils libstdc++ openssl3-libs nodejs24 nodejs24-npm nodejs24-npm-bin \
-        patch ripgrep findutils jq which procps-ng less tar gzip unzip \
+        patch ripgrep findutils gawk jq which procps-ng less tar gzip unzip \
     && { command -v curl >/dev/null || microdnf install -y --setopt=install_weak_deps=0 curl; } \
     && microdnf clean all \
     && useradd --create-home --uid 1000 amaru

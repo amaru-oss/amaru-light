@@ -103,9 +103,9 @@ runtimes:
   # kimi:
   #   driver: kimi
   #   command: kimi
-  # Grok Build. Install it with the official script
-  # (`curl -fsSL https://x.ai/cli/install.sh | bash`); there is no npm or bun
-  # package, so the Agents page does not install it. The daemon itself passes
+  # Grok Build 2.x. The Agents page installs it with the official script
+  # (`curl -fsSL https://x.ai/cli/unified/install.sh | bash`), not with npm,
+  # whose package is the older 1.x CLI. The daemon itself passes
   # `-p --output-format streaming-json`, `-m`, `-r` and `--reasoning-effort`;
   # headless mode refuses a tool call that needs approval, so a runtime needs
   # `--always-approve`. Sign in on the Agents page (`grok login --device-auth`)

@@ -310,7 +310,7 @@ impl AgentSettings {
             .unwrap_or_else(|| match self.driver.cli().installer {
                 Installer::Npm => npm::install(self.package()),
                 Installer::Bun => bun::install(self.package()),
-                Installer::Manual => Vec::new(),
+                Installer::Script { install, .. } => strings(&["bash", "-c", install]),
             })
     }
 
@@ -322,7 +322,7 @@ impl AgentSettings {
             .unwrap_or_else(|| match self.driver.cli().installer {
                 Installer::Npm => npm::uninstall(self.package()),
                 Installer::Bun => bun::uninstall(self.package()),
-                Installer::Manual => Vec::new(),
+                Installer::Script { uninstall, .. } => strings(&["bash", "-c", uninstall]),
             })
     }
 
