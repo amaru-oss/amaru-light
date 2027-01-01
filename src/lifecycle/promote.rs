@@ -10,7 +10,7 @@
 //! by its mark, and a closed fork pull request is not closed twice.
 
 use super::{ContributorMoved, Job, Services, blocked};
-use crate::ticket::{Kind, KindIn};
+use crate::ticket::{Goal, Kind, KindIn};
 use crate::{
     forge::{Feedback, FeedbackKind, NewPullRequest},
     settings::{GuardInput, ProjectSettings},
@@ -73,7 +73,7 @@ pub fn parent_not_done(
     let kind = ticket.kind.siblings(project);
     let mut open = None;
     for &parent in &ticket.stacked_on {
-        open = svc.store.open_ticket(&ticket.repo, &kind, parent)?;
+        open = open_parent(svc, &ticket.repo, &kind, parent)?;
         if open.is_some() {
             break;
         }
@@ -85,6 +85,20 @@ pub fn parent_not_done(
             p.state
         )
     }))
+}
+
+/// The unfinished ticket numbered `parent` that a ticket of `kind` stacks
+/// on. An issue may stack on the pull request ticket that owns what it
+/// depends on (`stack::parent_ticket`), whose number GitHub shares with
+/// issues; not one that only reviews or backports a pull request.
+fn open_parent(svc: &Services, repo: &str, kind: &Kind, parent: u64) -> Result<Option<Ticket>> {
+    let own = svc.store.open_ticket(repo, kind, parent)?;
+    if own.is_some() || *kind != Kind::GitHub {
+        return Ok(own);
+    }
+    let pull = svc.store.open_ticket(repo, &Kind::PullRequest, parent)?;
+    let other = |t: &Ticket| matches!(t.goal(), Goal::Review | Goal::Backport);
+    Ok(pull.filter(|t| !other(t)))
 }
 
 impl Job<'_> {

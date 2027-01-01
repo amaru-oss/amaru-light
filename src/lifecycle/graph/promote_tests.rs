@@ -436,6 +436,43 @@ async fn promote_refuses_what_it_cannot_promote() {
     assert!(error.to_string().contains("IMPLEMENTING"), "{error}");
 }
 
+/// A pull request ticket adopted as #50: a takeover, which opens its own.
+fn takeover_of_50(fake: &Fake) -> Ticket {
+    let adopt = crate::db::AdoptPr {
+        repo: "me/app".into(),
+        number: 50,
+        title: "Their change".into(),
+        branch: "their-branch".into(),
+        base: "main".into(),
+        origin: crate::ticket::Origin::Manual,
+        adopt_mode: crate::ticket::AdoptMode::Takeover,
+        head_ref: None,
+        push_to: None,
+    };
+    fake.svc.store.claim_pr(&adopt).unwrap().unwrap()
+}
+
+/// An issue stacked on the pull request ticket that owns what it depends on:
+/// Promote waits for that one too, though its kind is not the issue's.
+#[tokio::test]
+async fn promote_refuses_while_a_parent_pull_request_ticket_is_open() {
+    let fake = fork_first().await;
+    let mut ticket = in_review(&fake).await;
+    ticket.stacked_on = vec![50];
+    fake.svc.store.save(&mut ticket).unwrap();
+    let mut parent = takeover_of_50(&fake);
+    parent.state = State::AwaitingReview;
+    fake.svc.store.save(&mut parent).unwrap();
+    let error = actions::promote(&fake.svc, ticket.id, "me").unwrap_err();
+    assert!(
+        error.to_string().contains("which is AWAITING_REVIEW"),
+        "{error}"
+    );
+    parent.state = State::Done;
+    fake.svc.store.save(&mut parent).unwrap();
+    actions::promote(&fake.svc, ticket.id, "me").unwrap();
+}
+
 #[tokio::test]
 async fn promote_refuses_a_ticket_that_is_not_fork_first_or_promoted_already() {
     let fake = Fake::with_project("", "fork: bot/app\n").await;
