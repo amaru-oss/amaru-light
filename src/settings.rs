@@ -252,13 +252,14 @@ pub struct AgentSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
     /// The command line that installs or updates the CLI from the web page,
-    /// program first. Each driver has a default (`npm install --global` of
-    /// its package); an empty list turns the Install button off.
+    /// program first. Each driver has a default, by how its CLI is
+    /// installed (npm, bun or a script); an empty list turns the Install
+    /// button off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<Vec<String>>,
     /// The command line that uninstalls the CLI from the web page, program
-    /// first. Each driver has a default (`npm uninstall --global` of its
-    /// package); an empty list turns the Uninstall button off.
+    /// first. Each driver has a default, like `install`; an empty list turns
+    /// the Uninstall button off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uninstall: Option<Vec<String>>,
     /// Arguments that sign the CLI out of an account. Each driver has a

@@ -189,8 +189,8 @@ fn classify(agent: &AgentSettings, log: &str, exit: &str) -> Diagnosis {
     ]) {
         return Diagnosis {
             kind: "network",
-            summary: "the installer could not reach the package registry.".to_owned(),
-            hint: "Check the network and any proxy settings (HTTPS_PROXY, the registry), then install again.".to_owned(),
+            summary: "the installer could not reach the server it downloads from.".to_owned(),
+            hint: "Check the network and any proxy settings (HTTPS_PROXY, or the registry for npm and bun), then install again.".to_owned(),
         };
     }
     Diagnosis {
@@ -351,27 +351,38 @@ mod tests {
         }
         std::fs::write(grok.join("auth.json"), "{}").unwrap();
         symlink(grok.join("bin/grok"), bin.join("grok")).unwrap();
+        symlink(grok.join("bin/agent-host"), bin.join("agent-host")).unwrap();
         symlink("agent-host", bin.join("cursor-agent")).unwrap();
         symlink("/opt/other/agent", bin.join("agent")).unwrap();
         let mut a = agent(dir.path(), None);
         a.driver = DriverKind::Grok;
         a.env.insert("GROK_HOME".into(), String::new());
+        uninstalled(&a).await;
+        let left = |name: &str| bin.join(name).is_symlink();
+        assert!(!left("grok") && !left("agent-host") && !left("cursor-agent"));
+        assert!(left("agent"));
+        assert!(!grok.join("bin").exists() && !grok.join("downloads").exists());
+        assert!(grok.join("auth.json").exists());
+
+        // An `agent-host` of another program keeps the links that lead to it.
+        symlink("/opt/other/agent-host", bin.join("agent-host")).unwrap();
+        symlink("agent-host", bin.join("cursor-agent")).unwrap();
+        uninstalled(&a).await;
+        assert!(left("agent-host") && left("cursor-agent"));
+    }
+
+    /// Uninstall the CLI of `a`, and wait until that has gone well.
+    async fn uninstalled(a: &AgentSettings) {
         let installs = Logins::default();
-        uninstall(&installs, "grok", &a).unwrap();
+        uninstall(&installs, "cli", a).unwrap();
         for _ in 0..100 {
-            if !installs.get("grok").unwrap().running {
+            if !installs.get("cli").unwrap().running {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(
-            installs.get("grok").unwrap().exit.as_deref(),
-            Some("finished")
-        );
-        let left = |name: &str| bin.join(name).is_symlink();
-        assert!(!left("grok") && !left("cursor-agent") && left("agent"));
-        assert!(!grok.join("bin").exists() && !grok.join("downloads").exists());
-        assert!(grok.join("auth.json").exists());
+        let exit = installs.get("cli").unwrap().exit;
+        assert_eq!(exit.as_deref(), Some("finished"));
     }
 
     /// oh-my-pi installs with bun, not npm, into `~/.bun` (`BUN_INSTALL`).

@@ -390,9 +390,12 @@ pub const GROK: Cli = Cli {
         // There is no official way to uninstall. This removes what the script
         // and the CLI unpacked, and only the links that lead there; the
         // settings, sign-in and sessions stay.
-        uninstall: "grok=\"${GROK_HOME:-$HOME/.grok}\"; \
-                    find \"$HOME/.local/bin\" -type l \
-                    \\( -lname \"$grok/bin/*\" -o -lname agent-host \\) -delete; \
+        // `cursor-agent` leads there through the `agent-host` next to it, which
+        // can be another program's.
+        uninstall: "grok=\"${GROK_HOME:-$HOME/.grok}\"; links=\"$HOME/.local/bin\"; \
+                    case \"$(readlink \"$links/agent-host\")\" in \"$grok\"/bin/*) \
+                    find \"$links\" -type l -lname agent-host -delete ;; esac; \
+                    find \"$links\" -type l -lname \"$grok/bin/*\" -delete; \
                     rm -rf \"$grok/bin\" \"$grok/downloads\" \"$grok/runtime\"",
     },
 };
