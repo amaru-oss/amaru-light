@@ -87,6 +87,17 @@ async fn a_fork_issue_is_worked_inside_the_fork() {
     assert!(fake.forge.comments_on("me/app", 1).is_empty());
 }
 
+/// A fork issue is labelled in the fork: the rights on the project's own
+/// repository say nothing about it.
+#[tokio::test]
+async fn the_rights_that_label_a_fork_issue_are_those_on_the_fork() {
+    let fake = fork_issues().await;
+    let ticket = fake.claim_fork(1).await;
+    fake.forge.state().pushable_repos = vec!["bot/app".into()];
+    assert!(fake.svc.below_triage("me/app").await);
+    assert!(!fake.svc.cannot_label(&ticket).await);
+}
+
 /// The upstream issue a promotion opened, and the pull request that fixes it.
 fn assert_upstream_issue(fake: &Fake) {
     let forge = fake.forge.state();
