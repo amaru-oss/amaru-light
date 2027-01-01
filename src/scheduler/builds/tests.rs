@@ -333,16 +333,34 @@ async fn a_log_that_cannot_be_read_does_not_stop_the_ticket() {
 }
 
 #[tokio::test]
+async fn a_ticket_waits_for_logs_without_a_connection() {
+    let (fake, scheduler) = watching().await;
+    newest(&fake, build(1, 1, BuildResult::Failed));
+    settle(&scheduler).await;
+    fake.forge.state().logs_outage = Some("no connection");
+    newest(&fake, build(1, 2, BuildResult::Failed));
+    settle(&scheduler).await;
+    assert_eq!(state(&fake), State::Waiting);
+    fake.forge.state().failed_jobs = vec![job(Ok("##[error]the disk is full"))];
+    fake.forge.state().logs_outage = None;
+    settle(&scheduler).await;
+    assert_ne!(state(&fake), State::Waiting);
+    assert!(tickets(&fake)[0].body.contains("the disk is full"));
+}
+
+#[tokio::test]
 async fn guidance_ends_a_wait_that_github_cannot_end() {
     let (fake, scheduler) = watching().await;
     newest(&fake, build(1, 1, BuildResult::Failed));
     settle(&scheduler).await;
-    fake.forge.state().builds_outage = Some("the answer is not JSON");
-    settle(&scheduler).await;
-    assert_eq!(state(&fake), State::Waiting);
     let id = tickets(&fake)[0].id;
     let guide = crate::actions::guide(&fake.svc, id, "Try another way", "web");
     guide.await.unwrap();
+    // This may pass, and the second try still runs.
+    fake.forge.state().builds_error = Some((Some(502), "Bad Gateway"));
+    settle(&scheduler).await;
+    assert_eq!(state(&fake), State::Waiting);
+    fake.forge.state().builds_error = Some((None, "the answer is not JSON"));
     settle(&scheduler).await;
     settle(&scheduler).await;
     assert_eq!(state(&fake), State::AwaitingReview);

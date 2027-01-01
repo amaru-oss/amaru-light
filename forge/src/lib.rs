@@ -14,7 +14,7 @@ pub mod jira;
 pub mod notice;
 pub mod provider;
 
-pub use github::{Refused, is_not_found};
+pub use github::{Refused, is_no_answer, is_not_found};
 pub use issue::{IssueRef, Kind};
 use provider::PullRequestText;
 pub use provider::{Clients, IssueProvider};
@@ -757,8 +757,8 @@ pub trait Forge: Send + Sync {
         anyhow::bail!("this forge cannot read CI run {run} of {repo}")
     }
     /// The first `limit` failed jobs of the latest attempt of a CI run, with
-    /// their logs. One request more for each. A log that cannot be read is no
-    /// error: the job says so.
+    /// their logs. One request more for each. A log that cannot be read is an
+    /// error only when it can be later ([`is_no_answer`]); else its job says so.
     async fn failed_jobs(&self, repo: &str, run: u64, _limit: usize) -> Result<Vec<FailedJob>> {
         anyhow::bail!("this forge cannot read the jobs of CI run {run} of {repo}")
     }

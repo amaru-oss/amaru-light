@@ -144,6 +144,15 @@ pub fn is_not_found(error: &anyhow::Error) -> bool {
     refusal(error).is_some_and(|r| matches!(r.status, 404 | 410))
 }
 
+/// Whether the request says nothing of what it asked for: there is no connection,
+/// or GitHub takes no more requests for now. The same one works later.
+pub fn is_no_answer(error: &anyhow::Error) -> bool {
+    let limited = |r: &Refused| {
+        r.status == 429 || (r.status == 403 && r.message.to_lowercase().contains("rate limit"))
+    };
+    process::is_unreachable(error) || refusal(error).is_some_and(limited)
+}
+
 /// Whether GitHub answered 409: the request conflicts with the repository's
 /// state, as `merge-upstream` does when merging upstream conflicts.
 pub(super) fn is_conflict(error: &anyhow::Error) -> bool {

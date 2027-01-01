@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 mod api;
 use api::is_missing_ref;
-pub use api::{Answer, GhCli, GitHubApi, Method, Refused, Request, is_not_found};
+pub use api::{Answer, GhCli, GitHubApi, Method, Refused, Request, is_no_answer, is_not_found};
 
 /// How many conditional-GET responses the ETag cache keeps, and the total size
 /// of the bodies it holds, before it evicts the least recently used one. A
@@ -1075,6 +1075,7 @@ impl Forge for GitHub {
                 // GitHub deletes logs after a while, and has none of a job
                 // that never started.
                 Err(e) if is_not_found(&e) => Ok(String::new()),
+                Err(e) if is_no_answer(&e) => return Err(e),
                 Err(e) => Err(format!("{e:#}")),
             };
             failed.push(FailedJob {
