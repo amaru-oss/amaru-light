@@ -1471,3 +1471,95 @@ async fn reads_a_file_of_any_size_up_to_the_most_it_is_told() {
     assert_eq!(file("docs", 9).await.unwrap(), None);
     assert_eq!(file("nothing", 9).await.unwrap(), None);
 }
+
+/// A fake `gh` for the pull request and fork calls promotion makes.
+const WRITES: &str = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/calls.log"
+lag() { printf '{"status":"x","ahead_by":%s,"behind_by":%s}\n' "$1" "$2"; }
+case "$*" in
+  ("api repos/bot/app/compare/org:main...main") lag 0 2 ;;
+  ("api repos/bot/app/compare/org:same...same") lag 0 0 ;;
+  ("api repos/bot/app/compare/org:mine...mine") lag 1 0 ;;
+  ("api repos/bot/app/compare/org:"*) lag 0 1 ;;
+  ("api -X POST repos/bot/app/merge-upstream -f branch=stale") echo 'gh: There are merge conflicts (HTTP 409)' >&2; exit 1 ;;
+  ("api -X POST repos/bot/app/merge-upstream -f branch=raced") echo '{"message":"Successfully fetched and merged from upstream org:raced.","merge_type":"merge","base_branch":"org:raced"}' ;;
+  ("api -X POST repos/bot/app/merge-upstream -f branch=down") echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
+  ("api -X POST repos/bot/app/merge-upstream -f branch="*) echo '{"merge_type":"fast-forward"}' ;;
+  ("api repos/org/app") echo '{"full_name":"org/app","has_issues":true}' ;;
+  ("api repos/bot/app") echo '{"full_name":"bot/app","has_issues":false,"parent":{"full_name":"org/app"}}' ;;
+  ("api repos/bot/gone") echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  (*) echo '{}' ;;
+esac
+"#;
+
+#[tokio::test]
+async fn closes_a_pull_request_and_posts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted(dir.path(), WRITES);
+    gh.close_pr("org/app", 30).await.unwrap();
+    let log = calls(dir.path());
+    assert_eq!(
+        log.trim(),
+        "api -X PATCH repos/org/app/pulls/30 -f state=closed",
+        "one request, and no comment that a retry would post again"
+    );
+}
+
+#[tokio::test]
+async fn syncs_a_fork_only_when_it_is_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted(dir.path(), WRITES);
+    gh.sync_fork("bot/app", "main").await.unwrap();
+    assert!(calls(dir.path()).contains("-X POST repos/bot/app/merge-upstream -f branch=main"));
+    gh.sync_fork("bot/app", "same").await.unwrap();
+    assert!(
+        !calls(dir.path()).contains("branch=same"),
+        "nothing to merge"
+    );
+    // A repository that is not a fork has nothing to sync with.
+    let error = gh.sync_fork("org/app", "main").await.unwrap_err();
+    assert!(error.to_string().contains("not a fork"), "{error:#}");
+}
+
+#[tokio::test]
+async fn a_diverged_fork_blocks_on_every_call_without_being_merged() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted(dir.path(), WRITES);
+    for _ in 0..2 {
+        let error = gh.sync_fork("bot/app", "mine").await.unwrap_err();
+        assert!(error.is::<crate::ForkDiverged>(), "{error:#}");
+        let message = error.to_string();
+        assert!(
+            message.contains("bot/app") && message.contains("mine"),
+            "{message}"
+        );
+    }
+    assert!(
+        !calls(dir.path()).contains("merge-upstream"),
+        "no merge commit"
+    );
+}
+
+#[tokio::test]
+async fn a_fork_that_diverges_after_the_compare_blocks_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted(dir.path(), WRITES);
+    // Merging upstream conflicts (409), or merges with a merge commit.
+    for branch in ["stale", "raced"] {
+        let error = gh.sync_fork("bot/app", branch).await.unwrap_err();
+        assert!(error.is::<crate::ForkDiverged>(), "{branch}: {error:#}");
+    }
+    // Any other failure may pass on a retry: it does not block.
+    let error = gh.sync_fork("bot/app", "down").await.unwrap_err();
+    assert!(!error.is::<crate::ForkDiverged>(), "{error:#}");
+}
+
+#[tokio::test]
+async fn reads_whether_a_repository_has_issues() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted(dir.path(), WRITES);
+    assert!(gh.issues_enabled("org/app").await.unwrap());
+    assert!(!gh.issues_enabled("bot/app").await.unwrap());
+    let error = gh.issues_enabled("bot/gone").await.unwrap_err();
+    assert!(error.to_string().contains("bot/gone"), "{error:#}");
+}

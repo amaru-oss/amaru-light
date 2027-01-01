@@ -220,3 +220,67 @@ pub async fn shows(repo: &Path, range: &str, (path, line): (&str, u64)) -> Resul
         .into_iter()
         .any(|(start, count)| (start..start + count).contains(&line)))
 }
+
+/// What bringing a fork's branch up to its upstream did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sync {
+    /// The branch was not behind upstream; nothing moved.
+    UpToDate,
+    /// The branch moved forward to upstream's commit.
+    FastForwarded,
+    /// The branch has commits upstream lacks and took upstream's in with a
+    /// merge commit.
+    Merged,
+    /// The branch has commits upstream lacks and merging conflicts; nothing
+    /// moved.
+    Conflict,
+}
+
+/// Bring `branch` of the bare repository `fork` up to the same branch of
+/// `upstream`, as GitHub's `merge-upstream` does: nothing when the fork is
+/// not behind, a fast-forward when it can, otherwise a merge commit unless
+/// the merge conflicts. A fork without the branch gets it.
+pub async fn sync_branch(fork: &Path, upstream: &Path, branch: &str) -> Result<Sync> {
+    let wanted = format!("refs/heads/{branch}");
+    let theirs = head_sha(upstream, branch).await?;
+    if theirs.is_empty() {
+        bail!("{} has no branch {branch}", upstream.display());
+    }
+    let ours = head_sha(fork, branch).await?;
+    git(fork, &["fetch", "-q", &upstream.to_string_lossy(), &wanted]).await?;
+    if !ours.is_empty() && count(fork, &ours, &theirs).await? == "0" {
+        return Ok(Sync::UpToDate);
+    }
+    if ours.is_empty() || count(fork, &theirs, &ours).await? == "0" {
+        git(fork, &["update-ref", &wanted, &theirs]).await?;
+        return Ok(Sync::FastForwarded);
+    }
+    if merge_tree(fork, &wanted, &theirs).await?.is_none() {
+        return Ok(Sync::Conflict);
+    }
+    let message = format!("Merge branch '{branch}' of upstream");
+    merge(fork, branch, &theirs, &message).await?;
+    Ok(Sync::Merged)
+}
+
+/// How many commits `head` of `repo` has that `base` of `other` lacks, and
+/// how many it lacks, as `(ahead, behind)`: what GitHub's compare counts.
+pub async fn compare(repo: &Path, (other, base): (&Path, &str), head: &str) -> Result<(u64, u64)> {
+    let theirs = "refs/simhub/compare";
+    let spec = format!("+refs/heads/{base}:{theirs}");
+    git(repo, &["fetch", "-q", &other.to_string_lossy(), &spec]).await?;
+    let ours = format!("refs/heads/{head}");
+    let number = |n: String| {
+        n.trim()
+            .parse::<u64>()
+            .context("git rev-list --count gave no number")
+    };
+    let ahead = number(count(repo, theirs, &ours).await?)?;
+    let behind = number(count(repo, &ours, theirs).await?)?;
+    Ok((ahead, behind))
+}
+
+/// How many commits `to` has that `from` lacks.
+async fn count(repo: &Path, from: &str, to: &str) -> Result<String> {
+    git(repo, &["rev-list", "--count", &format!("{from}..{to}")]).await
+}

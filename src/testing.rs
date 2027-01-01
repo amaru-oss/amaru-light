@@ -489,6 +489,13 @@ pub struct ForgeState {
     pub pull_commits: Vec<(u64, PullCommit)>,
     /// Calls to `add_label` waiting at the gate, or past it.
     pub label_waits: usize,
+    /// Repositories with their issues turned off: `create_issue` and
+    /// `open_issue` refuse them with a 410 and `issues_enabled` says so, as
+    /// GitHub does. `ensure_fork` adds
+    /// the forks it makes, which GitHub creates without issues.
+    pub issues_disabled: Vec<String>,
+    /// Fork branches `sync_fork` brought up to upstream, as `(fork, branch)`.
+    pub synced_forks: Vec<(String, String)>,
 }
 
 /// A pull request the forge knows about, opened outside Amaru, with the title
@@ -643,6 +650,50 @@ impl FakeForge {
             ..Issue::default()
         })
     }
+    /// Mark a pull request the forge knows closed without merging it.
+    fn close_known_pr(&self, repo: &str, number: u64) -> Result<()> {
+        let mut state = self.state();
+        let own = number
+            .checked_sub(100)
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|i| *i < state.pr_states.len());
+        if let Some(index) = own {
+            let ending = &mut state.pr_states[index].ending;
+            if *ending == Ending::Merged {
+                return Err(merged_refusal(repo, number));
+            }
+            *ending = Ending::Closed;
+            return Ok(());
+        }
+        if let Some(pull) = state.pulls.iter_mut().find(|p| p.number == number) {
+            pull.open = false;
+            return Ok(());
+        }
+        let external = state.external_prs.iter_mut();
+        let Some(external) = external.into_iter().find(|e| e.pr.number == number) else {
+            return Err(not_found());
+        };
+        if external.pr.merged {
+            return Err(merged_refusal(repo, number));
+        }
+        external.pr.open = false;
+        Ok(())
+    }
+    /// GitHub's 410 for a repository with its issues turned off, which
+    /// refuses an issue whichever call opens it.
+    fn take_issues(&self, repo: &str) -> Result<()> {
+        let state = self.state();
+        let mut off = state.issues_disabled.iter();
+        if off.any(|r| r.eq_ignore_ascii_case(repo)) {
+            let message = format!("Issues are disabled for {repo} (HTTP 410)");
+            return Err(crate::forge::Refused {
+                status: 410,
+                message,
+            }
+            .into());
+        }
+        Ok(())
+    }
     fn pr_for(&self, index: usize) -> PullRequest {
         let state = self.state();
         let (pr, now) = (&state.prs[index], &state.pr_states[index]);
@@ -748,6 +799,18 @@ fn not_found() -> anyhow::Error {
     .into()
 }
 
+/// GitHub's 422 for a change to the state of a merged pull request.
+fn merged_refusal(repo: &str, number: u64) -> anyhow::Error {
+    let message = format!(
+        "{repo}#{number}: state cannot be changed. The pull request has been merged. (HTTP 422)"
+    );
+    crate::forge::Refused {
+        status: 422,
+        message,
+    }
+    .into()
+}
+
 #[async_trait]
 impl TicketSource for FakeForge {
     async fn eligible(&self, _: &str, _: &Selector) -> Result<Vec<Issue>> {
@@ -825,6 +888,7 @@ impl TicketSource for FakeForge {
         Ok(())
     }
     async fn create_issue(&self, repo: &str, title: &str, body: &str) -> Result<OpenedIssue> {
+        self.take_issues(repo)?;
         let mut state = self.state();
         if let Some(error) = &state.create_issue_error {
             bail!("{error}");
@@ -1005,7 +1069,9 @@ impl Forge for FakeForge {
                 Duration::from_secs(60),
             )
             .await?;
-            self.state().forks_created.push(fork.clone());
+            let mut state = self.state();
+            state.forks_created.push(fork.clone());
+            state.issues_disabled.push(fork.clone());
         }
         Ok(())
     }
@@ -1151,7 +1217,8 @@ impl Forge for FakeForge {
         }
         Ok(state.failed_jobs.iter().take(limit).cloned().collect())
     }
-    async fn open_issue(&self, _: &str, text: (&str, &str), mark: &str) -> Result<u64> {
+    async fn open_issue(&self, repo: &str, text: (&str, &str), mark: &str) -> Result<u64> {
+        self.take_issues(repo)?;
         let (title, body) = text;
         let mut state = self.state();
         let same = state
@@ -1310,6 +1377,45 @@ impl Forge for FakeForge {
             .map(|e| e.pr.clone())
             .collect())
     }
+    /// Like GitHub: the comment is posted, then the pull request closed.
+    async fn close_pr(&self, repo: &str, number: u64) -> Result<()> {
+        self.close_known_pr(repo, number)
+    }
+    /// Bring the fork's bare repository branch up to the one of the
+    /// repository it was cloned from, as the GitHub adapter does: a branch
+    /// with commits upstream lacks fails with `ForkDiverged` and is left as
+    /// it is, every time; one that is not behind is left as it is; any other
+    /// is fast-forwarded.
+    async fn sync_fork(&self, fork: &str, branch: &str) -> Result<()> {
+        let remotes = self.state().remotes.clone();
+        let remotes = remotes.ok_or_else(|| anyhow::anyhow!("no remotes to sync {fork}"))?;
+        let bare = remotes.join(format!("{fork}.git"));
+        if !bare.exists() {
+            return Err(not_found());
+        }
+        let upstream = try_git(&bare, &["config", "remote.origin.url"]).await?;
+        let wanted = format!("refs/heads/{branch}");
+        try_git(&bare, &["fetch", "-q", upstream.trim(), &wanted]).await?;
+        let count = |range: String| {
+            let bare = bare.clone();
+            async move { try_git(&bare, &["rev-list", "--count", &range]).await }
+        };
+        if count(format!("FETCH_HEAD..{wanted}")).await?.trim() != "0" {
+            return Err(crate::forge::ForkDiverged::error(fork, branch));
+        }
+        if count(format!("{wanted}..FETCH_HEAD")).await?.trim() == "0" {
+            return Ok(());
+        }
+        try_git(&bare, &["update-ref", &wanted, "FETCH_HEAD"]).await?;
+        let synced = (fork.to_owned(), branch.to_owned());
+        self.state().synced_forks.push(synced);
+        Ok(())
+    }
+    async fn issues_enabled(&self, repo: &str) -> Result<bool> {
+        let state = self.state();
+        let mut off = state.issues_disabled.iter();
+        Ok(!off.any(|r| r.eq_ignore_ascii_case(repo)))
+    }
     async fn pr_labels(&self, _: &str, pr_number: u64) -> Result<Vec<String>> {
         let state = self.state();
         if let Some(error) = &state.pr_labels_error {
@@ -1345,6 +1451,10 @@ pub enum Merge {
     Commit,
     Squash,
     Rebase,
+}
+
+async fn try_git(cwd: &Path, args: &[&str]) -> Result<String> {
+    process::capture("git", args, cwd, Duration::from_secs(60)).await
 }
 
 async fn git(cwd: &Path, args: &[&str]) {
@@ -2097,6 +2207,133 @@ mod tests {
         assert_eq!(shown.unwrap(), "done\n");
         assert!(!fake.forge.issue("me/app", 1).await.unwrap().open);
         assert!(fake.forge.pr("me/app", 100).await.unwrap().merged);
+    }
+
+    #[tokio::test]
+    async fn a_repository_without_issues_refuses_new_ones() {
+        let fake = Fake::new("").await;
+        let forge = &fake.forge;
+        forge.state().issues_disabled.push("bot/app".into());
+        let error = forge.create_issue("bot/app", "t", "b").await.unwrap_err();
+        assert!(crate::forge::is_not_found(&error), "a typed 410: {error:#}");
+        // `open_issue` posts through the same call on GitHub.
+        let error = forge.open_issue("bot/app", ("t", "b"), "m").await;
+        assert!(crate::forge::is_not_found(&error.unwrap_err()));
+        assert!(forge.state().issues_opened.is_empty());
+        assert!(!forge.issues_enabled("bot/app").await.unwrap());
+        assert!(forge.issues_enabled("me/app").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn closing_a_pull_request_posts_nothing_and_refuses_unknown_numbers() {
+        let fake = Fake::new("").await;
+        let pr = published(&fake).await.pr().unwrap().number;
+        let posted = || {
+            let state = fake.forge.state();
+            (state.comments.len(), state.pr_comments.len())
+        };
+        let before = posted();
+        fake.forge.close_pr("me/app", pr).await.unwrap();
+        let closed = fake.forge.pr("me/app", pr).await.unwrap();
+        assert!(!closed.open && !closed.merged);
+        assert_eq!(posted(), before, "closing posts nothing");
+        // One people opened for others to review closes too.
+        let pull = Pull {
+            number: 77,
+            open: true,
+            ..Pull::default()
+        };
+        fake.forge.state().pulls.push(pull);
+        fake.forge.close_pr("me/app", 77).await.unwrap();
+        assert!(!fake.forge.state().pulls[0].open);
+        let error = fake.forge.close_pr("me/app", 1).await.unwrap_err();
+        assert!(crate::forge::is_not_found(&error), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn closing_a_merged_pull_request_keeps_it_merged() {
+        let fake = Fake::new("").await;
+        let pr = published(&fake).await.pr().unwrap().number;
+        fake.forge.merge().await;
+        let error = fake.forge.close_pr("me/app", pr).await.unwrap_err();
+        let refused = error.downcast_ref::<crate::forge::Refused>();
+        assert_eq!(refused.map(|r| r.status), Some(422), "{error:#}");
+        assert!(fake.forge.pr("me/app", pr).await.unwrap().merged);
+    }
+
+    /// Commit `content` to `file` on `main` of the fork `bot/app`, as
+    /// someone pushing to it.
+    async fn commit_on_fork(fake: &Fake, file: &str, content: &str) {
+        let root = fake.dir.path();
+        let (bare, work) = (root.join("remotes/bot/app.git"), root.join("fork-work"));
+        if !work.exists() {
+            let (bare, work) = (bare.to_string_lossy(), work.to_string_lossy());
+            git(root, &["clone", "-q", &bare, &work]).await;
+        }
+        git(&work, &["pull", "-q"]).await;
+        std::fs::write(work.join(file), content).unwrap();
+        git(&work, &["add", file]).await;
+        let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        git(&work, &[&id[..], &["commit", "-qm", "fork only"]].concat()).await;
+        git(&work, &["push", "-q", "origin", "main"]).await;
+    }
+
+    /// A fake with the fork `bot/app` of `me/app`, and the fork's bare
+    /// repository.
+    async fn forked() -> (Fake, PathBuf) {
+        let fake = Fake::new("").await;
+        let target = Target {
+            upstream: "me/app".into(),
+            fork: Some("bot/app".into()),
+        };
+        fake.forge.ensure_fork(&target).await.unwrap();
+        let fork = fake.dir.path().join("remotes/bot/app.git");
+        (fake, fork)
+    }
+
+    async fn fork_main(fork: &Path) -> String {
+        try_git(fork, &["rev-parse", "main"]).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn syncing_a_fork_fast_forwards_it() {
+        let (fake, fork) = forked().await;
+        assert!(!fake.forge.issues_enabled("bot/app").await.unwrap());
+        fake.upstream_commit("new.txt", "new\n").await;
+        fake.forge.sync_fork("bot/app", "main").await.unwrap();
+        let upstream_main = fake.upstream_git(&["rev-parse", "main"]).await.unwrap();
+        assert_eq!(fork_main(&fork).await, upstream_main);
+        // Up to date: nothing to do.
+        fake.forge.sync_fork("bot/app", "main").await.unwrap();
+        assert_eq!(fake.forge.state().synced_forks.len(), 1);
+    }
+
+    /// Call `sync_fork` on `bot/app` twice: a fork with commits of its own
+    /// blocks both times, and keeps its branch as it was.
+    async fn blocks_twice(fake: &Fake, fork: &Path) {
+        let ours = fork_main(fork).await;
+        for _ in 0..2 {
+            let error = fake.forge.sync_fork("bot/app", "main").await.unwrap_err();
+            assert!(error.is::<crate::forge::ForkDiverged>(), "{error:#}");
+            assert_eq!(fork_main(fork).await, ours, "no merge commit");
+        }
+        assert!(fake.forge.state().synced_forks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_diverged_fork_blocks_on_every_call_and_keeps_its_commit() {
+        let (fake, fork) = forked().await;
+        commit_on_fork(&fake, "fork.txt", "mine\n").await;
+        fake.upstream_commit("new.txt", "new\n").await;
+        blocks_twice(&fake, &fork).await;
+    }
+
+    #[tokio::test]
+    async fn a_fork_ahead_but_not_behind_blocks_too() {
+        // Its own commits would show in a pull request from it.
+        let (fake, fork) = forked().await;
+        commit_on_fork(&fake, "fork.txt", "mine\n").await;
+        blocks_twice(&fake, &fork).await;
     }
 
     #[tokio::test]

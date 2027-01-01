@@ -571,6 +571,26 @@ impl GitHub {
         Ok((number, text(&made["html_url"])))
     }
 
+    /// How many commits `branch` of the fork `fork` has that the same branch
+    /// of its parent lacks, and how many it lacks, as `(ahead, behind)`.
+    async fn fork_lag(&self, fork: &str, branch: &str) -> Result<(u64, u64)> {
+        let found = self
+            .raw_repository(fork)
+            .await?
+            .with_context(|| format!("{fork} does not exist or the token cannot see it"))?;
+        let parent = text(&found["parent"]["full_name"]);
+        let owner = parent.split('/').next().unwrap_or_default();
+        anyhow::ensure!(!owner.is_empty(), "{fork} is not a fork");
+        let path = format!("repos/{fork}/compare/{owner}:{branch}...{branch}");
+        let compared = self.send(Request::get(path)).await?;
+        let count = |key: &str| {
+            compared[key]
+                .as_u64()
+                .with_context(|| format!("GitHub gave no {key} comparing {fork} with {parent}"))
+        };
+        Ok((count("ahead_by")?, count("behind_by")?))
+    }
+
     /// A repository, or `None` when GitHub says it does not exist.
     async fn raw_repository(&self, repo: &str) -> Result<Option<Value>> {
         match self.send(Request::get(format!("repos/{repo}"))).await {
@@ -1281,6 +1301,47 @@ impl Forge for GitHub {
             e["event"] == "review_requested" && who.eq_ignore_ascii_case(login)
         });
         Ok(asked.next().map(|e| text(&e["created_at"])))
+    }
+
+    async fn close_pr(&self, repo: &str, number: u64) -> Result<()> {
+        let path = format!("repos/{repo}/pulls/{number}");
+        self.send(Request::patch(path).field("state", "closed"))
+            .await?;
+        Ok(())
+    }
+
+    async fn sync_fork(&self, fork: &str, branch: &str) -> Result<()> {
+        // Decided from the branch, not from what `merge-upstream` did: a
+        // clean merge of a diverged fork leaves it ahead and no longer behind,
+        // and a second `merge-upstream` would answer that all is well.
+        let (ahead, behind) = self.fork_lag(fork, branch).await?;
+        if ahead > 0 {
+            return Err(super::ForkDiverged::error(fork, branch));
+        }
+        if behind == 0 {
+            return Ok(());
+        }
+        let path = format!("repos/{fork}/merge-upstream");
+        match self.send(Request::post(path).field("branch", branch)).await {
+            // A commit pushed to the fork since the compare: GitHub merged
+            // upstream in with a merge commit, or refused on a conflict (409).
+            Ok(answer) if answer["merge_type"] == "merge" => {
+                Err(super::ForkDiverged::error(fork, branch))
+            }
+            Ok(_) => Ok(()),
+            Err(e) if api::is_conflict(&e) => Err(super::ForkDiverged::error(fork, branch)),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn issues_enabled(&self, repo: &str) -> Result<bool> {
+        let found = self
+            .raw_repository(repo)
+            .await?
+            .with_context(|| format!("{repo} does not exist or the token cannot see it"))?;
+        found["has_issues"]
+            .as_bool()
+            .with_context(|| format!("GitHub did not say whether {repo} has issues"))
     }
 }
 
