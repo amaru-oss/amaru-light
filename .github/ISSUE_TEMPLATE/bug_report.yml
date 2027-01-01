@@ -54,6 +54,7 @@ body:
         - OpenCode
         - oh-my-pi
         - Kimi Code
+        - Grok Build
         - Not related to an agent
   - type: dropdown
     id: tracker

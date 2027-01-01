@@ -224,11 +224,28 @@ pub async fn status(agent: &AgentSettings) -> LoginStatus {
         Ok(Err(e)) => (None, format!("cannot run {}: {e}", agent.command)),
         Err(_) => (None, format!("{} did not answer in time", agent.command)),
     };
+    let (signed_in, detail) = with_api_key(agent, signed_in, detail);
     LoginStatus {
         signed_in,
         detail: tail(detail.trim(), 2_000),
         identity: Identity::default(),
     }
+}
+
+/// A CLI whose status command still reports signed out when only its API key
+/// is set is signed in when that key is present.
+fn with_api_key(
+    agent: &AgentSettings,
+    signed_in: Option<bool>,
+    detail: String,
+) -> (Option<bool>, String) {
+    if signed_in == Some(false)
+        && let Some(var) = agent.driver.cli().api_key
+        && env_value(agent, var).is_some()
+    {
+        return (Some(true), format!("using {var}"));
+    }
+    (signed_in, detail)
 }
 
 /// Whether the output of the driver's status command says that nobody is
@@ -277,13 +294,12 @@ pub async fn readiness(agent: &AgentSettings) -> Readiness {
 /// credentials of a Vertex or Bedrock runtime are taken into account.
 async fn installed_readiness(agent: &AgentSettings) -> (bool, String) {
     if !crate::install::installed(agent) {
-        return (
-            false,
-            format!(
-                "{} is not installed; install it on the Agents page",
-                agent.command
-            ),
-        );
+        let how = if agent.install_command().is_empty() {
+            "install it by hand on the daemon's host"
+        } else {
+            "install it on the Agents page"
+        };
+        return (false, format!("{} is not installed; {how}", agent.command));
     }
     if agent.status_args().is_empty() {
         return (true, "no status command is set".to_owned());

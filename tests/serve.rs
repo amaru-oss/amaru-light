@@ -2183,9 +2183,7 @@ async fn grok_fixes_a_failing_check_in_its_session_with_the_profiles_model() {
     assert_eq!(turns[0]["args"], json!(first));
     let resumed = [
         &print[..],
-        &["-m", model],
-        &["-r", "sess-1"],
-        &["--always-approve"],
+        &["-m", model, "-r", "sess-1", "--always-approve"],
     ]
     .concat();
     assert_eq!(turns[1]["args"], json!(resumed));

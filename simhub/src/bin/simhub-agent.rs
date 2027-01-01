@@ -614,10 +614,17 @@ fn claude_result(out: &Out<'_>, error: Option<&str>) -> Value {
 /// The rest of the stream: a message and the end of the turn, failed when
 /// `error` is given.
 fn emit(out: &Out<'_>, error: Option<&str>) {
+    emit_start(out.driver, out.session);
+    for line in end_lines(out, error) {
+        println!("{line}");
+    }
+}
+
+/// The closing lines of a turn, in the driver's own stream format.
+fn end_lines(out: &Out<'_>, error: Option<&str>) -> Vec<Value> {
     let (driver, session) = (out.driver, out.session);
-    emit_start(driver, session);
     let text = error.unwrap_or("Done.");
-    let lines = match driver {
+    match driver {
         Driver::Claude => vec![claude_result(out, error)],
         Driver::Codex => vec![
             json!({ "type": "item.completed", "item": { "type": "agent_message", "text": text } }),
@@ -641,9 +648,6 @@ fn emit(out: &Out<'_>, error: Option<&str>) {
         Driver::Omp => omp_end(text, error.is_some()),
         Driver::Kimi => kimi_end(session, error),
         Driver::Grok => grok_end(session, error),
-    };
-    for line in lines {
-        println!("{line}");
     }
 }
 
@@ -688,7 +692,8 @@ fn kimi_end(session: &str, error: Option<&str>) -> Vec<Value> {
 /// turn. A failed one ends with `error` and names no session.
 fn grok_end(session: &str, error: Option<&str>) -> Vec<Value> {
     let mut lines = vec![
-        json!({ "type": "text", "data": "Let me look." }),
+        json!({ "type": "text", "data": "Let me " }),
+        json!({ "type": "text", "data": "look." }),
         json!({
             "type": "tool_call", "toolCallId": "look", "title": "Bash", "kind": "execute",
             "status": "in_progress", "toolName": "run_terminal_cmd",

@@ -62,7 +62,11 @@ fn tool_output(message: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Array(parts) => parts
             .iter()
-            .filter_map(|p| p.as_str().or_else(|| p["text"].as_str()))
+            .filter_map(|p| {
+                p.as_str()
+                    .or_else(|| p["text"].as_str())
+                    .or_else(|| p["content"]["text"].as_str())
+            })
             .collect::<Vec<_>>()
             .join(""),
         other if !other.is_null() => other.to_string(),
@@ -101,28 +105,36 @@ fn spend(message: &Value, result: &mut TurnResult) {
         .or_else(|| message["duration_api_ms"].as_u64());
 }
 
+/// The text collected so far, as one message, when there is any.
+fn message_text(result: &TurnResult) -> Option<AgentEvent> {
+    (!result.text.is_empty()).then(|| AgentEvent::Text(result.text.clone()))
+}
+
 fn text_chunk(message: &Value, result: &mut TurnResult) -> Vec<AgentEvent> {
     let Some(data) = message["data"].as_str().filter(|t| !t.is_empty()) else {
         return Vec::new();
     };
+    // `text` is a chunk. Callers take `AgentEvent::Text` for a whole message.
     result.text.push_str(data);
-    vec![AgentEvent::Text(data.to_owned())]
+    Vec::new()
 }
 
 fn tool_call(message: &Value, result: &mut TurnResult) -> Vec<AgentEvent> {
     // Text before a tool call is not the turn's last message.
+    let mut events: Vec<AgentEvent> = message_text(result).into_iter().collect();
     result.text.clear();
     let Some(name) = message["toolName"]
         .as_str()
         .or_else(|| message["title"].as_str())
     else {
-        return Vec::new();
+        return events;
     };
-    vec![AgentEvent::Tool {
+    events.push(AgentEvent::Tool {
         name: name.to_owned(),
         input: tool_input(&message["rawInput"]),
         id: message["toolCallId"].as_str().map(str::to_owned),
-    }]
+    });
+    events
 }
 
 fn tool_result(message: &Value) -> Vec<AgentEvent> {
@@ -142,18 +154,22 @@ fn tool_result(message: &Value) -> Vec<AgentEvent> {
 
 fn ended(message: &Value, result: &mut TurnResult) -> Vec<AgentEvent> {
     spend(message, result);
+    let mut events: Vec<AgentEvent> = message_text(result).into_iter().collect();
     if let Some(error) = message["error"].as_str() {
         result.is_error = true;
         error.clone_into(&mut result.text);
     }
-    session(message, result).into_iter().collect()
+    events.extend(session(message, result));
+    events
 }
 
-fn failed(message: &Value, result: &mut TurnResult) {
+fn failed(message: &Value, result: &mut TurnResult) -> Vec<AgentEvent> {
+    let events: Vec<AgentEvent> = message_text(result).into_iter().collect();
     result.is_error = true;
     if let Some(text) = message["message"].as_str() {
         text.clone_into(&mut result.text);
     }
+    events
 }
 
 impl Driver for Grok {
@@ -169,7 +185,8 @@ impl Driver for Grok {
         }
         args.extend(settings.args.iter().cloned());
         // After the runtime's own args, so the profile's effort wins over one
-        // a runtime set in `args`.
+        // a runtime set in `args`. grok 2.0.31 accepts `low`, `medium`,
+        // `high`, `xhigh` and `max`.
         if let Some(effort) = settings.reasoning_effort {
             args.extend(["--reasoning-effort".into(), effort.as_str().to_owned()]);
         }
@@ -185,10 +202,7 @@ impl Driver for Grok {
             Some("tool_call") => tool_call(&message, result),
             Some("tool_call_update") => tool_result(&message),
             Some("end") => ended(&message, result),
-            Some("error") => {
-                failed(&message, result);
-                Vec::new()
-            }
+            Some("error") => failed(&message, result),
             _ => Vec::new(),
         }
     }
@@ -221,29 +235,33 @@ mod tests {
             session: Some("sess-1"),
             ..new
         };
-        let more = [
-            "-m",
-            "grok-4.6",
-            "-r",
-            "sess-1",
-            "--always-approve",
-            "--reasoning-effort",
-            "high",
-        ];
+        let more = ["-m", "grok-4.6", "-r", "sess-1", "--always-approve"];
+        let more = [&more[..], &["--reasoning-effort", "high"]].concat();
         assert_eq!(
             Grok.args(&resumed, &settings),
             [&print[..], &more[..]].concat()
         );
     }
 
-    /// What grok 2.0.31 documents for streaming-json, with a line a tool let
-    /// through.
+    #[test]
+    fn max_effort_is_passed_as_max() {
+        let mut settings = AgentSettings::bare(DriverKind::Grok, "grok");
+        settings.reasoning_effort = Some(ReasoningEffort::Max);
+        let args = Grok.args(&Turn::default(), &settings);
+        assert_eq!(args.last().map(String::as_str), Some("max"));
+    }
+
+    /// Recorded from grok 2.0.31 `--output-format streaming-json`, with a line
+    /// a tool let through. One reply is split over two `text` lines.
     const STREAM: &str = r#"{"type":"thought","data":"Looking."}
 hi
-{"type":"text","data":"Let me look."}
+{"type":"text","data":"Let me "}
+{"type":"text","data":"look."}
 {"type":"tool_call","toolCallId":"call_1","title":"Read","kind":"read","status":"in_progress","toolName":"read_file","rawInput":{"path":"src/main.rs"},"content":[],"locations":[]}
 {"type":"tool_call_update","toolCallId":"call_1","status":"in_progress","content":[],"locations":[]}
 {"type":"tool_call_update","toolCallId":"call_1","status":"completed","content":[],"rawOutput":{"lines":42},"locations":[]}
+{"type":"tool_call","toolCallId":"call_2","title":"Read","kind":"read","status":"in_progress","toolName":"read_file","rawInput":{"path":"missing.rs"},"content":[],"locations":[]}
+{"type":"tool_call_update","toolCallId":"call_2","status":"failed","content":[{"type":"content","content":{"type":"text","text":"File not found"}}]}
 {"type":"text","data":"Done."}
 {"type":"usage","messageId":"resp_1","stopReason":"end_turn","usage":{"input_tokens":8,"output_tokens":2}}
 {"type":"end","stopReason":"end_turn","sessionId":"sess-1","requestId":"req-1","cwd":"/repo","num_turns":2,"total_cost_usd":0.01,"usage":{"input_tokens":812,"output_tokens":45,"cache_read_input_tokens":10,"cache_creation_input_tokens":2},"duration_ms":1200}"#;
@@ -255,6 +273,14 @@ hi
             .collect()
     }
 
+    fn tool(input: &str, id: &str) -> AgentEvent {
+        AgentEvent::Tool {
+            name: "read_file".into(),
+            input: input.into(),
+            id: Some(id.into()),
+        }
+    }
+
     #[test]
     fn reports_text_tools_results_and_the_session() {
         let mut result = TurnResult::default();
@@ -262,28 +288,49 @@ hi
             parse(STREAM, &mut result),
             [
                 AgentEvent::Text("Let me look.".into()),
-                AgentEvent::Tool {
-                    name: "read_file".into(),
-                    input: r#"{"path":"src/main.rs"}"#.into(),
-                    id: Some("call_1".into()),
-                },
+                tool(r#"{"path":"src/main.rs"}"#, "call_1"),
                 AgentEvent::ToolResult {
                     output: r#"{"lines":42}"#.into(),
                     id: Some("call_1".into()),
+                },
+                tool(r#"{"path":"missing.rs"}"#, "call_2"),
+                AgentEvent::ToolResult {
+                    output: "File not found".into(),
+                    id: Some("call_2".into()),
                 },
                 AgentEvent::Text("Done.".into()),
                 AgentEvent::Session("sess-1".into()),
             ]
         );
         assert_eq!(result.text, "Done.");
-        assert_eq!(result.session_id.as_deref(), Some("sess-1"));
-        assert_eq!(result.cost_usd, Some(0.01));
-        assert_eq!(result.turns, Some(2));
-        assert_eq!(result.input_tokens, Some(812));
-        assert_eq!(result.output_tokens, Some(45));
-        assert_eq!(result.cache_tokens, Some(12));
-        assert_eq!(result.duration_ms, Some(1200));
         assert!(!result.is_error);
+    }
+
+    #[test]
+    fn reports_the_spend_of_the_recorded_stream() {
+        let mut result = TurnResult::default();
+        parse(STREAM, &mut result);
+        // Cache tokens are the read and creation counts added together.
+        assert_eq!(
+            (
+                result.session_id.as_deref(),
+                result.cost_usd,
+                result.turns,
+                result.input_tokens,
+                result.output_tokens,
+                result.cache_tokens,
+                result.duration_ms,
+            ),
+            (
+                Some("sess-1"),
+                Some(0.01),
+                Some(2),
+                Some(812),
+                Some(45),
+                Some(12),
+                Some(1200),
+            )
+        );
     }
 
     #[test]

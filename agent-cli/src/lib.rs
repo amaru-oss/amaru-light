@@ -28,6 +28,9 @@ pub struct Cli {
     /// What the status output holds, in lower case, when nobody is signed in
     /// although the command ends well. None when its exit code tells.
     pub signed_out: Option<&'static str>,
+    /// An environment variable that signs the CLI in when the status command
+    /// still reports signed out. `None` when the status command already tells.
+    pub api_key: Option<&'static str>,
     /// Signs out.
     pub logout: &'static [&'static str],
     /// The variable that points it at an account's directory.
@@ -108,6 +111,7 @@ pub const CLAUDE: Cli = Cli {
     key_login: &[],
     status: &["auth", "status", "--text"],
     signed_out: None,
+    api_key: None,
     logout: &["auth", "logout"],
     account_variable: "CLAUDE_CONFIG_DIR",
     account_without: &[],
@@ -136,6 +140,7 @@ pub const CODEX: Cli = Cli {
     key_login: &["login", "--with-api-key"],
     status: &["login", "status"],
     signed_out: None,
+    api_key: None,
     logout: &["logout"],
     account_variable: "CODEX_HOME",
     account_without: &[],
@@ -172,6 +177,7 @@ pub const BOB: Cli = Cli {
     // failure surfaces on the first turn.
     status: &[],
     signed_out: None,
+    api_key: None,
     // Signing out needs an interactive choice.
     logout: &[],
     // Bob keeps everything under its home directory.
@@ -215,6 +221,7 @@ pub const OPENCODE: Cli = Cli {
     // Exits 0 even with no credentials: only its output tells.
     status: &["auth", "list", "--standalone"],
     signed_out: Some("no authenticated integrations"),
+    api_key: None,
     // Signing out needs an interactive choice of credential.
     logout: &[],
     // Its credentials and config sit under ~/.local and ~/.config.
@@ -264,6 +271,7 @@ pub const OMP: Cli = Cli {
     status: &[],
     // No status command, so no signed-out text to read.
     signed_out: None,
+    api_key: None,
     // omp has no logout command.
     logout: &[],
     // omp keeps its settings, credentials (agent.db) and sessions under this
@@ -312,6 +320,7 @@ pub const KIMI: Cli = Cli {
     // missing sign-in surfaces on the first turn.
     status: &[],
     signed_out: None,
+    api_key: None,
     // Signing out is a command of its terminal UI only.
     logout: &[],
     // Its configuration, credentials and sessions.
@@ -338,7 +347,10 @@ pub const GROK: Cli = Cli {
     vendor: "SpaceXSI",
     // Installed with the official script, not npm or bun.
     package: "",
-    notice: Some("Grok Build is SpaceXSI's software; its use is subject to SpaceXSI's terms."),
+    notice: Some(
+        "Grok Build is SpaceXSI's software; its use is subject to SpaceXSI's terms \
+         (https://spacexsi.com/legal/terms-of-service-enterprise).",
+    ),
     // The device flow: it prints a URL and a code, and waits.
     login: &["login", "--device-auth"],
     // It reads a key from `XAI_API_KEY` instead.
@@ -346,6 +358,9 @@ pub const GROK: Cli = Cli {
     // Signed out, it still exits 0 and says so in words.
     status: &["whoami"],
     signed_out: Some("not logged in"),
+    // `whoami` reports signed out when only the key is set; the key still
+    // signs a turn in.
+    api_key: Some("XAI_API_KEY"),
     logout: &["logout"],
     // Its configuration, credentials and sessions.
     account_variable: "GROK_HOME",

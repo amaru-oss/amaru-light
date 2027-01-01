@@ -109,7 +109,9 @@ runtimes:
   # `-p --output-format streaming-json`, `-m`, `-r` and `--reasoning-effort`;
   # headless mode refuses a tool call that needs approval, so a runtime needs
   # `--always-approve`. Sign in on the Agents page (`grok login --device-auth`)
-  # or set `XAI_API_KEY` in Secrets. It takes no MCP servers from Amaru yet.
+  # or set `XAI_API_KEY` in Secrets. `grok whoami` reports signed out when only
+  # the key is set; Amaru still treats that runtime as signed in. It takes no
+  # MCP servers from Amaru yet.
   # grok:
   #   driver: grok
   #   command: grok
