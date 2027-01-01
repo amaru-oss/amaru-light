@@ -153,6 +153,10 @@ version's release of the base image, or on `early-access` for a development
 build. Use your own bot account: a separate GitHub user with a token that
 can only reach the repositories it works on.
 
+The bot's page asks for its token once per browser. A link that ends with
+`#/?token=<token>`, or `#/tickets/7?token=<token>`, signs in by itself: the page
+keeps the token and takes it out of the address.
+
 ## Safety
 
 Worktrees separate changes, but they are not a sandbox. The agent and the
