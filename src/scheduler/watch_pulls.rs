@@ -32,6 +32,11 @@ pub(super) struct Seen {
     head_sha: String,
     labels: Vec<String>,
     draft: bool,
+    /// The last listing left it out. A listing of several pages can miss an
+    /// open pull request when another closes between two pages, so it is
+    /// forgotten only when the next listing leaves it out too: else it would
+    /// read as opened when it comes back.
+    missed: bool,
 }
 
 impl Seen {
@@ -40,6 +45,7 @@ impl Seen {
             head_sha: pull.head_sha.clone(),
             labels: pull.labels.clone(),
             draft: pull.draft,
+            missed: false,
         }
     }
 }
@@ -125,6 +131,21 @@ pub(super) fn changes(before: Option<&Seen>, pull: &Pull) -> Vec<Change> {
         all.push(Change::of(PullEvent::ReadyForReview));
     }
     all
+}
+
+/// Keep in `seen` what `before` had of the pull requests that `pulls`, this
+/// listing, left out for the first time (see [`Seen::missed`]).
+fn keep_missed_once(before: &Snapshot, pulls: &[Pull], seen: &mut Snapshot) {
+    for (number, was) in before {
+        let listed = pulls.iter().any(|p| p.number == *number);
+        if !was.missed && !listed && !seen.contains_key(number) {
+            let missed = Seen {
+                missed: true,
+                ..was.clone()
+            };
+            seen.insert(*number, missed);
+        }
+    }
 }
 
 /// Whether `rule` takes `change` of `pull`.
@@ -344,12 +365,13 @@ impl Scheduler {
             }
         };
         let key = repo.to_lowercase();
-        let open: HashSet<u64> = pulls.iter().map(|p| p.number).collect();
+        let mut open: HashSet<u64> = pulls.iter().map(|p| p.number).collect();
         let before = lock(&self.watched).seen.get(&key).cloned();
         let seen = match before {
             None => pulls.iter().map(|p| (p.number, Seen::of(p))).collect(),
             Some(before) => self.dispatch_changes(turn, &before, pulls).await?,
         };
+        open.extend(seen.keys());
         let mut watch = lock(&self.watched);
         watch.keep_open(&key, &open);
         watch.seen.insert(key, seen);
@@ -385,6 +407,7 @@ impl Scheduler {
                 seen.insert(pull.number, now);
             }
         }
+        keep_missed_once(before, &pulls, &mut seen);
         Ok(seen)
     }
 

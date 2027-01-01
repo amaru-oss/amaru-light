@@ -142,10 +142,16 @@ export function DispatchRulesCard() {
   const { project } = useProject()
   const rules = useDispatchRules(project.repo)
   const save = useSaveDispatchRules(project.repo)
-  /** The rule the dialog edits: its place, or 'new' to add one. */
+  /**
+   * The rule the dialog edits, by its id, or 'new' to add one. By id, not by
+   * place: the list can load again while a dialog is open, after a change made
+   * in another tab.
+   */
   const [editing, setEditing] = useState<number | 'new' | null>(null)
+  /** The id of the rule to remove. */
   const [removing, setRemoving] = useState<number | null>(null)
   const list = rules.data ?? []
+  const placeOf = (id: number | null) => list.findIndex((r) => r.id === id)
   const elsewhere = project.jira
     ? 'Its issues come from Jira'
     : project.tickets_from
@@ -162,7 +168,8 @@ export function DispatchRulesCard() {
     }
   }
 
-  const editedRule = typeof editing === 'number' ? list[editing] : undefined
+  const editedRule = typeof editing === 'number' ? list[placeOf(editing)] : undefined
+  const removed = removing === null ? undefined : list[placeOf(removing)]
   return (
     <Card>
       <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
@@ -174,7 +181,13 @@ export function DispatchRulesCard() {
             rules under it. Amaru never adopts its own pull requests.
           </CardDescription>
         </div>
-        <Button size="sm" variant="primary" onClick={() => setEditing('new')}>
+        {/* Only once the list is known: a save sends the whole list. */}
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={!rules.data}
+          onClick={() => setEditing('new')}
+        >
           <Plus />
           Add a rule
         </Button>
@@ -208,8 +221,8 @@ export function DispatchRulesCard() {
                 )
               }
               onMove={(by) => void store(moveRule(list, index, by), 'Saved the order')}
-              onEdit={() => setEditing(index)}
-              onRemove={() => setRemoving(index)}
+              onEdit={() => setEditing(rule.id ?? null)}
+              onRemove={() => setRemoving(rule.id ?? null)}
             />
           ))}
         </ol>
@@ -221,8 +234,12 @@ export function DispatchRulesCard() {
           labels={project.labels}
           onOpenChange={(open) => (open ? null : setEditing(null))}
           onSave={async (rule) => {
+            const place = editing === 'new' ? -1 : placeOf(editing)
+            if (editing !== 'new' && place < 0) {
+              throw new Error('This rule was removed meanwhile.')
+            }
             const next =
-              editing === 'new' ? [...list, rule] : list.map((r, i) => (i === editing ? rule : r))
+              editing === 'new' ? [...list, rule] : list.map((r, i) => (i === place ? rule : r))
             // The dialog shows what the daemon refuses and stays open.
             await save.mutateAsync(next)
             toast.success(editing === 'new' ? 'Added the rule' : 'Saved the rule')
@@ -232,20 +249,20 @@ export function DispatchRulesCard() {
       <Confirm
         open={removing !== null}
         onOpenChange={(open) => (open ? null : setRemoving(null))}
-        title={`Remove rule ${(removing ?? 0) + 1}?`}
-        description={
-          removing !== null && list[removing]
-            ? `${describeRule(list[removing])}. It adopts no more pull requests.`
-            : ''
-        }
+        title={`Remove rule ${placeOf(removing) + 1}?`}
+        description={removed ? `${describeRule(removed)}. It adopts no more pull requests.` : ''}
         confirm="Remove"
         destructive
         onConfirm={() => {
-          if (removing !== null)
-            void store(
-              list.filter((_, i) => i !== removing),
-              `Removed rule ${removing + 1}`,
-            )
+          const place = placeOf(removing)
+          if (place < 0) {
+            toast.error('Could not remove the rule', 'It was removed meanwhile.')
+            return
+          }
+          void store(
+            list.filter((_, i) => i !== place),
+            `Removed rule ${place + 1}`,
+          )
         }}
       />
     </Card>

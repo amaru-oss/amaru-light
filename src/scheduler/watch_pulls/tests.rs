@@ -614,3 +614,26 @@ async fn sets_the_baseline_while_the_agents_cannot_work() {
     scheduler.dispatch_pulls().await.unwrap();
     assert_eq!(adopted(&fake), [301]);
 }
+
+/// A listing of several pages can leave out an open pull request when another
+/// closes between two pages: one listing without it does not make it read as
+/// opened when it comes back. Two in a row do.
+#[tokio::test]
+async fn a_pull_request_one_listing_misses_is_not_opened_again() {
+    let fake = Fake::new("").await;
+    let rules = [rule(PullEvent::Opened, RuleAction::Takeover)];
+    let scheduler = watching(&fake, &rules, &[300]).await;
+    let listed = |open: bool| fake.update_pull(300, |p| p.open = open);
+    listed(false);
+    scheduler.dispatch_pulls().await.unwrap();
+    listed(true);
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(adopted(&fake), NONE, "missed once");
+
+    listed(false);
+    scheduler.dispatch_pulls().await.unwrap();
+    scheduler.dispatch_pulls().await.unwrap();
+    listed(true);
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(adopted(&fake), [300], "gone for two listings, then opened");
+}
