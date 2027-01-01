@@ -1400,8 +1400,14 @@ impl Ticket {
     /// The name of the claim that keeps other installations off the ticket's
     /// issue or adopted pull request (`forge::claim`). `None` for the kinds
     /// that only this installation finds: a backport, a failed build and a
-    /// discussion, and for a Jira ticket without its key.
+    /// discussion, and for a Jira ticket without its key. `None` too for the
+    /// review of someone else's pull request: it only posts a review, and the
+    /// claim would go when it ends, so another installation could review it
+    /// anyway; a lost claim would only make the intake queue it again.
     pub fn claim_name(&self) -> Option<String> {
+        if self.goal() == Goal::Review {
+            return None;
+        }
         match &self.kind {
             Kind::GitHub | Kind::Jira | Kind::External(_) => {
                 self.issue().map(|issue| crate::forge::claim::name(&issue))
