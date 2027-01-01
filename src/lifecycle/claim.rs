@@ -63,8 +63,9 @@ impl Job<'_> {
 
     /// Claim the ticket's issue when the project shares its repository with
     /// other installations. False when another installation holds it: the
-    /// ticket is cancelled then. Blocked when the account may not make the
-    /// claim: no work starts unclaimed.
+    /// ticket is cancelled then, or blocked when it has work here already
+    /// ([`lose_claim`](Self::lose_claim)). Blocked when the account may not
+    /// make the claim: no work starts unclaimed.
     ///
     /// Three GitHub calls to win a claim, five to lose one; none once the
     /// ticket holds it.
@@ -120,7 +121,7 @@ impl Job<'_> {
                 Some(held) if held.installation == claim.installation => {
                     self.log(&format!("holds the claim {} already", claim.name));
                 }
-                Some(held) => return self.lose_claim(&held).map(|()| false),
+                Some(held) => return Box::pin(self.lose_claim(&held)).await.map(|()| false),
                 // Released between the two calls: the next try may win it.
                 None => bail!("the claim {} of {repo} went as it was read", claim.name),
             },
@@ -128,9 +129,13 @@ impl Job<'_> {
         Ok(true)
     }
 
-    /// Another installation, or a person, holds the issue: stop before any
-    /// work, without a word on the issue, which is theirs.
-    fn lose_claim(&mut self, held: &Claim) -> Result<()> {
+    /// Another installation, or a person, holds the issue. A ticket that has
+    /// not started stops before any work, without a word on the issue, which
+    /// is theirs: it is cancelled as a person's cancel ends it. One with work
+    /// here already (a branch, a worktree or a pull request, as after a retry)
+    /// is blocked with the holder's name instead, so that a person decides
+    /// whose work goes on.
+    async fn lose_claim(&mut self, held: &Claim) -> Result<()> {
         let holder = if held.holder.is_empty() {
             "someone else"
         } else {
@@ -142,11 +147,20 @@ impl Job<'_> {
             format!(" since {}", held.since)
         };
         let reason = format!("claimed by {holder}{since}");
-        self.log(&format!("{reason}; stopped"));
         let payload = json!({ "claim": held.name, "holder": held.holder, "since": held.since });
         self.note_event("CLAIM_LOST", &payload);
+        let t = &self.ticket;
+        if t.pr().is_some() || t.branch.is_some() || t.worktree.is_some() {
+            self.log(&format!("{reason}, with work here already; blocked"));
+            return Err(blocked(format!(
+                "{reason}, after this installation started on the issue: release the claim \
+                 (`amaru claims release {}`) to go on here, or cancel the ticket",
+                held.name
+            )));
+        }
+        self.log(&format!("{reason}; stopped"));
         self.ticket.reason = Some(reason);
-        self.transition(State::Cancelled)
+        Box::pin(self.end_cancelled()).await
     }
 }
 

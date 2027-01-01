@@ -237,7 +237,17 @@ async fn a_finished_ticket_leaves_the_claim_another_installation_made_since() {
 #[tokio::test]
 async fn a_ticket_retried_during_its_release_claims_again() {
     let fake = shared().await;
-    let old = ended(&fake, State::Cancelled).await;
+    let stored = retried_during_release(&fake).await;
+    assert_eq!(stored.claim, None, "the claim that is gone is forgotten");
+    let again = drive(&fake, stored).await;
+    assert_eq!(again.claim.as_deref(), Some("github-1"));
+    assert!(fake.forge.state().claims.contains_key(&key("github-1")));
+}
+
+/// A ticket with a pull request, retried while the scheduler released its
+/// claim: the stored ticket once the release is over.
+async fn retried_during_release(fake: &Fake) -> Ticket {
+    let old = ended(fake, State::Cancelled).await;
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     fake.forge.state().release_claim_gate = Some(std::sync::Arc::clone(&gate));
     let svc = std::sync::Arc::clone(&fake.svc);
@@ -256,12 +266,35 @@ async fn a_ticket_retried_during_its_release_claims_again() {
     crate::actions::retry(&fake.svc, old.id).await.unwrap();
     gate.add_permits(1);
     releasing.await.unwrap().unwrap();
+    fake.forge.state().release_claim_gate = None;
     assert!(fake.forge.state().claims.is_empty(), "deleted");
     let stored = fake.svc.store.get(old.id).unwrap().unwrap();
     assert!(!stored.state.is_terminal(), "{}", stored.state);
-    assert_eq!(stored.claim, None, "the claim that is gone is forgotten");
-    fake.forge.state().release_claim_gate = None;
-    let again = drive(&fake, stored).await;
-    assert_eq!(again.claim.as_deref(), Some("github-1"));
-    assert!(fake.forge.state().claims.contains_key(&key("github-1")));
+    assert!(stored.pr().is_some(), "it has work here");
+    stored
+}
+
+/// Another installation claimed the issue while the ticket, which has a pull
+/// request here, was retried: it is blocked for a person to decide, not
+/// cancelled with its work.
+#[tokio::test]
+async fn a_ticket_with_work_here_is_blocked_when_another_installation_claims_its_issue() {
+    let fake = shared().await;
+    let stored = retried_during_release(&fake).await;
+    fake.forge
+        .state()
+        .claims
+        .insert(key("github-1"), theirs("github-1"));
+    let ticket = drive(&fake, stored).await;
+    assert_eq!(ticket.state, State::Blocked, "{:?}", ticket.reason);
+    let reason = ticket.reason.as_deref().unwrap_or_default();
+    assert!(
+        reason.starts_with("claimed by amaru-bot@elsewhere since 2027-01-01T09:00:00Z"),
+        "{reason}"
+    );
+    assert!(ticket.pr().is_some(), "the pull request stays");
+    assert_eq!(ticket.claim, None);
+    assert!(events(&fake, &ticket).contains(&"CLAIM_LOST".to_owned()));
+    let forge = fake.forge.state();
+    assert_eq!(forge.claims[&key("github-1")], theirs("github-1"));
 }
