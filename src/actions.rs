@@ -1650,7 +1650,7 @@ fn forget_pull(svc: &Services, id: i64, closed: Option<u64>) -> Result<()> {
         return Ok(());
     };
     if ticket.pr().map(|p| p.number) == closed {
-        ticket.leave_pull();
+        ticket.leave_closed_pull();
         svc.store.save(&mut ticket)?;
     }
     Ok(())
@@ -1670,7 +1670,7 @@ async fn take_up(svc: &Services, ticket: &mut Ticket) -> Result<State> {
         && !pull.open
     {
         if !pull.merged && ticket.origin != Origin::Adopted {
-            ticket.leave_pull();
+            ticket.leave_closed_pull();
         }
         return Ok(State::Queued);
     }

@@ -641,3 +641,26 @@ async fn a_stacked_fork_first_ticket_is_promoted_onto_the_base_once_its_parent_i
     let ahead = fake.svc.workspace.ahead(&worktree, "upstream/main").await;
     assert_eq!(ahead.unwrap(), 1, "only the child's own commit on the base");
 }
+
+/// A promoted ticket whose upstream pull request closed without merging is
+/// cancelled; retried, it starts over inside the fork: its next pull request
+/// waits for Promote and an approval again, and nothing opens upstream.
+#[tokio::test]
+async fn retried_after_its_upstream_pull_request_closed_works_in_the_fork() {
+    let fake = fork_first().await;
+    let ticket = in_review(&fake).await;
+    let ticket = approve(&fake, &to_approval(&fake, &ticket).await).await;
+    assert_eq!(ticket.pr(), pr("me/app", 101), "{:?}", ticket.reason);
+    fake.forge.state().pr_states[1].ending = Ending::Closed;
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Cancelled, "{:?}", ticket.reason);
+    std::fs::remove_file(fake.dir.path().join("agent/no-step-commit")).unwrap();
+    let ticket = actions::retry(&fake.svc, ticket.id).await.unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.pr(), pr("bot/app", 102));
+    assert!(ticket.fork_first_unpromoted());
+    assert_eq!(ticket.promotion().and_then(|p| p.upstream_pr), None);
+    assert_eq!(fake.forge.state().prs.len(), 3, "no other upstream one");
+    assert!(actions::promote(&fake.svc, ticket.id, "me").is_ok());
+}

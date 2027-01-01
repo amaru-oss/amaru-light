@@ -1173,6 +1173,26 @@ impl Ticket {
         self.decision = None;
     }
 
+    /// Leave a pull request that closed without merging, to start over: as
+    /// [`Self::leave_pull`], and a promoted ticket goes back inside the fork.
+    /// Its promotion keeps only the upstream issue it created, so the next
+    /// pull request opens in the fork and waits for Promote and an approval
+    /// again, and the next promotion closes the new fork pull request.
+    pub fn leave_closed_pull(&mut self) {
+        self.leave_pull();
+        if let TicketData::Implement(d) = &mut self.data
+            && let Some(p) = d.promotion.as_deref().filter(|p| p.upstream_pr.is_some())
+        {
+            d.promotion = p.upstream_issue.map(|issue| {
+                Box::new(Promotion {
+                    fork_pr: p.fork_pr,
+                    upstream_issue: Some(issue),
+                    ..Promotion::default()
+                })
+            });
+        }
+    }
+
     /// Forget the text the guard stopped the ticket on, without letting it
     /// through: a later stop is not about it, and it is screened again.
     pub fn forget_rejected(&mut self) {
@@ -2090,6 +2110,40 @@ pub(crate) mod tests {
             Some("bot/app"),
             "the fork pull request stays closable"
         );
+    }
+
+    /// Leaving a closed upstream pull request takes the ticket back inside
+    /// the fork and keeps only the upstream issue its promotion created.
+    #[test]
+    fn leaving_a_closed_upstream_pull_request_goes_back_to_the_fork() {
+        let mut t = ticket(Kind::Fork("bot/app".into()), None);
+        t.push_to = Some("bot/app".into());
+        t.work_on_pull(9);
+        t.impl_data_mut_or_err().unwrap().promotion = Some(Box::new(Promotion {
+            fork_pr: 3,
+            upstream_issue: Some(40),
+            upstream_pr: Some(9),
+            fork_pr_closed: true,
+            fork_close_error: Some("gone".into()),
+            announced: true,
+        }));
+        t.leave_closed_pull();
+        assert_eq!(t.pr(), None);
+        assert!(t.fork_first_unpromoted());
+        let kept = Promotion {
+            fork_pr: 3,
+            upstream_issue: Some(40),
+            ..Promotion::default()
+        };
+        assert_eq!(t.promotion(), Some(&kept));
+        // Without an upstream issue, nothing of the promotion is left.
+        let mut t = ticket(Kind::GitHub, None);
+        t.impl_data_mut_or_err().unwrap().promotion = Some(Box::new(Promotion {
+            upstream_pr: Some(9),
+            ..Promotion::default()
+        }));
+        t.leave_closed_pull();
+        assert_eq!(t.promotion(), None);
     }
 
     #[test]
