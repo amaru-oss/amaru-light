@@ -18,6 +18,14 @@ if (nonce && !nonce.startsWith('__')) setNonce(nonce)
 
 // A link such as #/tickets/7?token=... signs in. Before the router reads it.
 takeLinkToken(setToken)
+// In a tab that has the page already, such a link changes only the hash. Load
+// the page again: that clears the sign-in screen and what the old token got.
+window.addEventListener('hashchange', () =>
+  takeLinkToken((token) => {
+    setToken(token)
+    window.location.reload()
+  }),
+)
 
 // After the daemon is upgraded, an open page asks for code files the new
 // build no longer has: load the page again to get the new ones.
