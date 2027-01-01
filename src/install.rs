@@ -318,6 +318,13 @@ mod tests {
         );
         assert_eq!(a.driver.cli().notice, None);
         assert!(DriverKind::Bob.cli().notice.unwrap().contains("license"));
+    }
+
+    /// Grok Build has no package to install: its CLI is installed by hand.
+    #[test]
+    fn grok_is_not_installed_from_a_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = agent(dir.path(), None);
         a.driver = DriverKind::Grok;
         assert!(a.install_command().is_empty());
         assert!(a.uninstall_command().is_empty());
