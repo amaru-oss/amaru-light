@@ -138,7 +138,9 @@ function RuntimeStep({
             hint={
               r.installed
                 ? `${r.provider}${r.version ? ` · ${r.version}` : ''}`
-                : 'Not installed: install it on Runtimes first'
+                : r.install_command
+                  ? 'Not installed: install it on Runtimes first'
+                  : 'Not installed: install it by hand on the daemon host'
             }
             badge={
               <Badge tone={r.installed ? 'success' : 'muted'}>

@@ -316,8 +316,9 @@ async fn status(
     let (_, a, _) = resolve(&web, &id)?;
     if !crate::install::installed(&a) {
         return Ok(Json(LoginStatus::unknown(format!(
-            "{} is not installed: install it on the Runtimes tab",
-            a.command
+            "{} is not installed: {}",
+            a.command,
+            login::how_to_install(&a, "install it on the Runtimes tab")
         ))));
     }
     let kept = web.svc.sign_ins.account(&login_of(&id, &a));

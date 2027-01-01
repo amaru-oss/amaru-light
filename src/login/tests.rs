@@ -186,6 +186,12 @@ async fn grok_whoami_and_an_api_key() {
     let keyed = status(&grok).await;
     assert_eq!(keyed.signed_in, Some(true));
     assert_eq!(keyed.detail, "using XAI_API_KEY");
+    // A status command that fails is not a signed-out answer: the key
+    // must not hide it.
+    grok.login_status = Some(vec!["-c".to_owned(), "echo boom; exit 1".to_owned()]);
+    let failed = status(&grok).await;
+    assert_eq!(failed.signed_in, Some(false));
+    assert!(failed.detail.contains("boom"), "{}", failed.detail);
 }
 
 #[test]

@@ -208,7 +208,7 @@ fn denied(agent: &AgentSettings) -> Diagnosis {
         Some(var) => format!(
             "Let the user that runs the daemon write to {prefix}, or set {var} in the runtime's env to a directory it owns, then install again."
         ),
-        None => format!("Let the user that runs the daemon write to {prefix}, then install again."),
+        None => "Let the user that runs the daemon write to the directory the log above names, or change the runtime's install command, then install again.".to_owned(),
     };
     Diagnosis {
         kind: "permission",
@@ -323,7 +323,8 @@ mod tests {
         assert!(a.uninstall_command().is_empty());
         assert_eq!(install_prefix(&a), None);
         assert!(!denied(&a).hint.contains("set  in"));
-        assert!(denied(&a).hint.contains("write to the prefix that is set"));
+        assert!(denied(&a).hint.contains("directory the log above names"));
+        assert!(!denied(&a).hint.contains("prefix that is set"));
     }
 
     /// oh-my-pi installs with bun, not npm, into `~/.bun` (`BUN_INSTALL`).

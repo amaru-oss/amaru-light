@@ -266,7 +266,8 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
       </div>
       {!installed ? (
         <Callout tone="info">
-          {a.runtime} is not installed: install it on the Runtimes tab to sign in.
+          {a.runtime} is not installed: install it on the Runtimes tab, or by hand on the daemon's
+          host, to sign in.
         </Callout>
       ) : null}
       {scoping ? (

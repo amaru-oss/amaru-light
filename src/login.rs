@@ -232,6 +232,16 @@ pub async fn status(agent: &AgentSettings) -> LoginStatus {
     }
 }
 
+/// How to get a missing CLI onto the daemon: from the page when it offers
+/// an install, otherwise by hand on the daemon's host.
+pub fn how_to_install(agent: &AgentSettings, on_page: &'static str) -> &'static str {
+    if agent.install_command().is_empty() {
+        "install it by hand on the daemon's host"
+    } else {
+        on_page
+    }
+}
+
 /// A CLI whose status command still reports signed out when only its API key
 /// is set is signed in when that key is present.
 fn with_api_key(
@@ -240,6 +250,7 @@ fn with_api_key(
     detail: String,
 ) -> (Option<bool>, String) {
     if signed_in == Some(false)
+        && says_signed_out(agent.driver, &detail)
         && let Some(var) = agent.driver.cli().api_key
         && env_value(agent, var).is_some()
     {
@@ -294,12 +305,14 @@ pub async fn readiness(agent: &AgentSettings) -> Readiness {
 /// credentials of a Vertex or Bedrock runtime are taken into account.
 async fn installed_readiness(agent: &AgentSettings) -> (bool, String) {
     if !crate::install::installed(agent) {
-        let how = if agent.install_command().is_empty() {
-            "install it by hand on the daemon's host"
-        } else {
-            "install it on the Agents page"
-        };
-        return (false, format!("{} is not installed; {how}", agent.command));
+        return (
+            false,
+            format!(
+                "{} is not installed; {}",
+                agent.command,
+                how_to_install(agent, "install it on the Agents page")
+            ),
+        );
     }
     if agent.status_args().is_empty() {
         return (true, "no status command is set".to_owned());
