@@ -38,9 +38,9 @@ its Agents > Runtimes page, install the agent CLI and sign it in. The
 container keeps its state, the CLIs and their logins on the volume
 `amaru-light-{{name}}`.
 
-The image applies `amaru-config.yaml` and `project.yaml` each time the
-container starts, so they win over a change to the same project or runtime
-on the web page. Rebuild the image after you change them.
+The image applies what changed in `amaru-config.yaml` and `project.yaml`
+each time the container starts. A setting changed on the web page stays until
+a new image has another value for it. Rebuild the image after you change them.
 
 ## Checks
 

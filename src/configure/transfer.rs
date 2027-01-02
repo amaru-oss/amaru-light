@@ -22,6 +22,9 @@ use std::{
     sync::Arc,
 };
 
+mod changes;
+pub use changes::{Said, apply_changes};
+
 /// A runtime's instructions in a document: the text itself, so that one file
 /// is enough.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -86,25 +89,59 @@ impl RuntimeEntry {
         })
     }
 
-    fn export(store: &Store, runtime: &AgentSettings) -> Result<Value> {
+    /// The entry of a stored runtime, with the values of its variables.
+    fn stored(store: &Store, runtime: &AgentSettings) -> Result<Self> {
         let mut settings = runtime.clone();
+        let entry = |id: String| -> Result<InstructionsEntry> {
+            let r = store
+                .resource(&id)?
+                .with_context(|| format!("no resource {id}"))?;
+            Ok(InstructionsEntry {
+                id: Some(r.id),
+                name: r.name,
+                content: r.content,
+            })
+        };
+        let instructions = settings.instructions.take().map(entry).transpose()?;
+        Ok(Self {
+            settings,
+            instructions,
+            withheld: BTreeSet::new(),
+        })
+    }
+
+    /// As [`parse`](Self::parse) reads it, with the values of its variables.
+    fn to_json(&self) -> Result<serde_json::Value> {
+        let mut value = serde_json::to_value(&self.settings)?;
+        let withheld = self.withheld.iter().map(|name| (name, None));
+        let env: BTreeMap<&String, Option<&String>> = self
+            .settings
+            .env
+            .iter()
+            .map(|(name, value)| (name, Some(value)))
+            .chain(withheld)
+            .collect();
+        value["env"] = serde_json::to_value(env)?;
+        if let Some(entry) = &self.instructions {
+            value["instructions"] = serde_json::to_value(entry)?;
+        }
+        Ok(value)
+    }
+
+    fn export(store: &Store, runtime: &AgentSettings) -> Result<Value> {
+        let Self {
+            mut settings,
+            instructions,
+            ..
+        } = Self::stored(store, runtime)?;
         let env = std::mem::take(&mut settings.env);
-        let id = settings.instructions.take();
         let mut value = serde_yaml::to_value(&settings)?;
         let map = value.as_mapping_mut().context("a runtime is a mapping")?;
         if !env.is_empty() {
             let names = env.into_keys().map(|name| (name.into(), Value::Null));
             map.insert("env".into(), names.collect::<Mapping>().into());
         }
-        if let Some(id) = id {
-            let r = store
-                .resource(&id)?
-                .with_context(|| format!("no resource {id}"))?;
-            let entry = InstructionsEntry {
-                id: Some(r.id),
-                name: r.name,
-                content: r.content,
-            };
+        if let Some(entry) = instructions {
             map.insert("instructions".into(), serde_yaml::to_value(entry)?);
         }
         Ok(value)
@@ -456,6 +493,16 @@ impl std::error::Error for DryRun {}
 /// nothing is kept, but everything is checked. The caller has the daemon read
 /// its settings again.
 pub fn apply(svc: &Services, documents: &[Document], dry_run: bool) -> Result<Applied> {
+    run(svc, documents, dry_run, None)
+}
+
+/// Apply `documents`, and keep `said` for the next [`apply_changes`].
+fn run(
+    svc: &Services,
+    documents: &[Document],
+    dry_run: bool,
+    said: Option<&Said>,
+) -> Result<Applied> {
     let mut out = Applied::default();
     let done = svc.store.together(|| {
         let before = svc.settings.compose(&svc.store.stored()?).sources.problems;
@@ -463,6 +510,9 @@ pub fn apply(svc: &Services, documents: &[Document], dry_run: bool) -> Result<Ap
             apply_one(svc, document, &mut out)?;
         }
         check(svc, documents, &before, &mut out)?;
+        if let Some(said) = said {
+            svc.store.save_applied_settings(said)?;
+        }
         if dry_run {
             bail!(DryRun);
         }

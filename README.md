@@ -82,7 +82,9 @@ sets can be changed later on the page, without a restart.
 
 To keep the settings as code or move them to another host, use
 `amaru config export > config.yaml` and `amaru config apply config.yaml`
-(`--dry-run` only lists the changes); `examples/daemon.yaml` and
+(`--dry-run` only lists the changes). With `--changes`, as the container does at
+each start, apply takes only what changed in the files since the last time, and
+what was set on the page stays. `examples/daemon.yaml` and
 `examples/project.yaml` show every key. An export holds no secrets. A daemon
 file (`amaru -c amaru.yaml serve`, see `examples/amaru.yaml`) holds only what
 the daemon needs to start. One of an earlier version may still declare
