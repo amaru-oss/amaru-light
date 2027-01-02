@@ -125,3 +125,69 @@ async fn files_win_in_full_when_the_mix_does_not_hold() {
     let project = store.project("me/web").unwrap().unwrap();
     assert_eq!(project.intake.labels, ["a"]);
 }
+
+/// A section a project leaves out of its JSON while it is at its defaults.
+#[tokio::test]
+async fn a_section_the_file_starts_to_name_is_taken_setting_by_setting() {
+    let fake = started().await;
+    let store = &fake.svc.store;
+    let mut project = store.project("me/web").unwrap().unwrap();
+    project.pr_review.enabled = true;
+    project.pr_review.labels = vec!["review".into()];
+    project.attribution.co_authors = serde_json::from_value(json!(["me"])).unwrap();
+    store.save_project(&project).unwrap();
+    let named = format!("{PROJECT}pr_review: {{max_rounds: 2}}\neffort: {{escalate: true}}\n");
+    for (file, escalate) in [(&*named, true), (PROJECT, false)] {
+        let applied = start(&fake, RUNTIMES, file);
+        assert!(applied.warnings.is_empty(), "{applied:?}");
+        let project = store.project("me/web").unwrap().unwrap();
+        assert!(project.pr_review.enabled);
+        assert_eq!(project.pr_review.labels, ["review"]);
+        assert_eq!(project.attribution.co_authors.len(), 1);
+        assert_eq!(project.effort.escalate, escalate);
+    }
+}
+
+#[tokio::test]
+async fn the_last_of_two_files_that_name_a_setting_wins_at_every_start() {
+    let fake = started().await;
+    let store = &fake.svc.store;
+    let dir = fake.dir.path();
+    let files = [("a.yaml", 2), ("b.yaml", 3)].map(|(name, max)| {
+        let text = format!("policy: {{max_parallel: {max}}}\n");
+        std::fs::write(dir.join(name), text).unwrap();
+        Document::read(&dir.join(name)).unwrap()
+    });
+    for _ in 0..2 {
+        apply_changes(&fake.svc, &files, false).unwrap();
+        assert_eq!(store.policy().unwrap().max_parallel, Some(3));
+    }
+}
+
+#[tokio::test]
+async fn another_driver_gets_no_arguments_of_the_old_one() {
+    let fake = started().await;
+    let mut old = runtime(&fake);
+    old.args = vec!["--only-claude".into()];
+    old.env.insert("TOKEN".into(), "page".into());
+    fake.svc.store.save_runtime("other", &old).unwrap();
+    start(
+        &fake,
+        &RUNTIMES.replace("driver: claude", "driver: codex"),
+        PROJECT,
+    );
+    let now = runtime(&fake);
+    assert!(now.args.is_empty(), "{:?}", now.args);
+    assert_eq!(now.env["TOKEN"], "page");
+}
+
+#[tokio::test]
+async fn a_variable_without_a_value_is_told_at_every_start() {
+    let fake = started().await;
+    let file = RUNTIMES.replace("NAMED: file", "UNSET: null");
+    for _ in 0..2 {
+        let applied = start(&fake, &file, PROJECT);
+        let warning = "runtime other: set the value of UNSET on the web page";
+        assert_eq!(applied.warnings, [warning]);
+    }
+}

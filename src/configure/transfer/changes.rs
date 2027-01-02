@@ -13,7 +13,7 @@ use crate::{
     settings::{Policy, ProjectSettings},
 };
 use anyhow::Result;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, path::Path};
 
 /// What the documents said, by entry (`runtime claude`, `project me/app`).
@@ -32,7 +32,7 @@ pub fn apply_changes(svc: &Services, documents: &[Document], dry_run: bool) -> R
     let before = svc.store.applied_settings()?;
     let changed = documents
         .iter()
-        .map(|d| d.changed_since(&before, svc))
+        .map(|d| d.changed_since(&before, &now, &svc.store))
         .collect::<Result<Vec<_>>>();
     let error = match changed.and_then(|changed| run(svc, &changed, dry_run, Some(&now))) {
         Ok(applied) => return Ok(applied),
@@ -73,7 +73,7 @@ impl Document {
             said.insert(profile_key(id), serde_json::to_value(entry)?);
         }
         for project in &self.projects {
-            said.insert(project_key(&project.repo), serde_json::to_value(project)?);
+            said.insert(project_key(&project.repo), project_json(project)?);
         }
         for (key, value) in policy_fields(&self.policy)? {
             said.insert(policy_key(&key), value);
@@ -82,16 +82,19 @@ impl Document {
     }
 
     /// This document with the stored value of each setting that it says the
-    /// same of as `before`.
-    fn changed_since(&self, before: &Said, svc: &Services) -> Result<Self> {
-        let store = &svc.store;
+    /// same of as `before`. What a later document says otherwise (`now` holds
+    /// what the last one says) is left to that one.
+    fn changed_since(&self, before: &Said, now: &Said, store: &Store) -> Result<Self> {
         let policy = policy_fields(&self.policy)?
             .into_iter()
-            .filter(|(key, value)| before.get(&policy_key(key)) != Some(value));
+            .filter(|(key, value)| {
+                let key = policy_key(key);
+                now.get(&key) == Some(value) && before.get(&key) != Some(value)
+            });
         Ok(Self {
-            runtimes: self.changed_runtimes(before, store)?,
-            profiles: self.changed_profiles(before, store)?,
-            projects: self.changed_projects(before, store)?,
+            runtimes: self.changed_runtimes(before, now, store)?,
+            profiles: self.changed_profiles(before, now, store)?,
+            projects: self.changed_projects(before, now, store)?,
             policy: serde_json::from_value(Value::Object(policy.collect()))?,
         })
     }
@@ -99,17 +102,34 @@ impl Document {
     fn changed_runtimes(
         &self,
         before: &Said,
+        now: &Said,
         store: &Store,
     ) -> Result<BTreeMap<String, RuntimeEntry>> {
         let stored = store.runtimes()?;
         let mut changed = BTreeMap::new();
         for (name, entry) in &self.runtimes {
+            let key = runtime_key(name);
+            let value = entry.to_json()?;
+            if now.get(&key) != Some(&value) {
+                continue;
+            }
             let stored = stored.get(name).map(|r| RuntimeEntry::stored(store, r));
-            let stored = stored.transpose()?.map(|r| r.to_json()).transpose()?;
-            let said = before.get(&runtime_key(name));
-            if let Some(value) = kept(said, entry.to_json()?, stored.as_ref()) {
-                let entry = RuntimeEntry::parse(serde_yaml::to_value(value)?, Path::new(""))?;
-                changed.insert(name.clone(), entry);
+            let mut stored = stored.transpose()?.map(|r| r.to_json()).transpose()?;
+            let mut said = before.get(&key).cloned();
+            if said
+                .as_ref()
+                .is_some_and(|said| said["driver"] != value["driver"])
+            {
+                let both = [said.as_mut(), stored.as_mut()];
+                both.into_iter().flatten().for_each(forget_cli);
+            }
+            if let Some(value) = kept(said.as_ref(), value, stored.as_ref()) {
+                let mut kept = RuntimeEntry::parse(serde_yaml::to_value(value)?, Path::new(""))?;
+                // Still without a value: say so at every start.
+                let unset = entry.withheld.iter();
+                let unset = unset.filter(|name| !kept.settings.env.contains_key(*name));
+                kept.withheld.extend(unset.cloned().collect::<Vec<_>>());
+                changed.insert(name.clone(), kept);
             }
         }
         Ok(changed)
@@ -118,31 +138,70 @@ impl Document {
     fn changed_profiles(
         &self,
         before: &Said,
+        now: &Said,
         store: &Store,
     ) -> Result<BTreeMap<String, ProfileEntry>> {
         let mut changed = BTreeMap::new();
         for (id, entry) in &self.profiles {
+            let key = profile_key(id);
+            let value = serde_json::to_value(entry)?;
+            if now.get(&key) != Some(&value) {
+                continue;
+            }
             let stored = store.profile(id)?.as_ref().map(ProfileEntry::of);
             let stored = stored.map(serde_json::to_value).transpose()?;
-            let said = before.get(&profile_key(id));
-            if let Some(value) = kept(said, serde_json::to_value(entry)?, stored.as_ref()) {
+            if let Some(value) = kept(before.get(&key), value, stored.as_ref()) {
                 changed.insert(id.clone(), serde_json::from_value(value)?);
             }
         }
         Ok(changed)
     }
 
-    fn changed_projects(&self, before: &Said, store: &Store) -> Result<Vec<ProjectSettings>> {
+    fn changed_projects(
+        &self,
+        before: &Said,
+        now: &Said,
+        store: &Store,
+    ) -> Result<Vec<ProjectSettings>> {
         let mut changed = Vec::new();
         for project in &self.projects {
+            let key = project_key(&project.repo);
+            let value = project_json(project)?;
+            if now.get(&key) != Some(&value) {
+                continue;
+            }
             let stored = store.project(&project.repo)?;
-            let stored = stored.map(serde_json::to_value).transpose()?;
-            let said = before.get(&project_key(&project.repo));
-            if let Some(value) = kept(said, serde_json::to_value(project)?, stored.as_ref()) {
+            let stored = stored.as_ref().map(project_json).transpose()?;
+            if let Some(value) = kept(before.get(&key), value, stored.as_ref()) {
                 changed.push(serde_json::from_value(value)?);
             }
         }
         Ok(changed)
+    }
+}
+
+/// A project with the sections it leaves out at their defaults, so that they
+/// are compared setting by setting too.
+fn project_json(project: &ProjectSettings) -> Result<Value> {
+    let mut value = serde_json::to_value(project)?;
+    let agents = &project.effort.agents;
+    value["effort"] = serde_json::to_value(&project.effort)?;
+    value["effort"]["agents"] = json!({
+        "plan": agents.plan,
+        "implement": agents.implement,
+        "review": agents.review,
+    });
+    value["pr_review"] = serde_json::to_value(&project.pr_review)?;
+    value["attribution"] = serde_json::to_value(&project.attribution)?;
+    value["backport"] = serde_json::to_value(&project.backport)?;
+    Ok(value)
+}
+
+/// Keep of a runtime only what another CLI can use, as a change on the web
+/// page does.
+fn forget_cli(runtime: &mut Value) {
+    if let Value::Object(fields) = runtime {
+        fields.retain(|key, _| matches!(&**key, "env" | "setup" | "endpoint" | "instructions"));
     }
 }
 
