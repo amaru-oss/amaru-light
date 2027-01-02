@@ -418,7 +418,8 @@ pub struct DaemonSettings {
     /// How often to look for work. Policy, kept in the database.
     #[serde(skip_deserializing, default = "default_poll")]
     pub poll_interval: Span,
-    /// Tickets in progress at once, up to [`MAX_PARALLEL`]. Policy.
+    /// Tickets in progress at once, up to [`MAX_PARALLEL`]. The intake claims
+    /// new issues only as these free up; the rest wait on the forge. Policy.
     #[serde(skip_deserializing, default = "default_parallel")]
     pub max_parallel: usize,
     /// The GitHub CLI; it reads the bot token from `GH_TOKEN`.
@@ -430,6 +431,14 @@ pub struct DaemonSettings {
     /// `https://<host>/`, `gh` gets it as `GH_HOST`, and links point to it.
     #[serde(default = "default_github_host")]
     pub github_host: String,
+    /// The name a claim shows for this installation (`intake.shared_claims`),
+    /// after the bot login: `amaru-bot@<name>`. Left out, the claim shows the
+    /// first characters of the installation id instead. Anyone who can read
+    /// the repository reads it; whose claim it is never depends on it. It
+    /// belongs to this installation, so it is set in the daemon file and not
+    /// in the policy, which `amaru config apply` copies to other ones.
+    #[serde(default)]
+    pub installation_name: Option<String>,
     /// The bot account, used by the assignee selector. Policy.
     #[serde(skip_deserializing)]
     pub bot_login: Option<String>,
@@ -497,6 +506,7 @@ impl Default for DaemonSettings {
             max_parallel: default_parallel(),
             gh: default_gh(),
             github_host: default_github_host(),
+            installation_name: None,
             bot_login: None,
             timezone: None,
             agents: BTreeMap::new(),
@@ -784,6 +794,13 @@ pub struct IntakeSettings {
     /// project that works on its own repository's issues.
     #[serde(default)]
     pub broken_builds: bool,
+    /// Share the repository with other Amaru installations: before its first
+    /// agent turn a ticket claims its issue with a ref in the project's
+    /// repository (`refs/amaru/claims/...`), and stops when another
+    /// installation holds it; the intake skips the issues others hold. The
+    /// account needs the Write role on the repository.
+    #[serde(default)]
+    pub shared_claims: bool,
 }
 
 impl Default for IntakeSettings {
@@ -795,6 +812,7 @@ impl Default for IntakeSettings {
             priority_labels: Vec::new(),
             analyze_label: None,
             broken_builds: false,
+            shared_claims: false,
         }
     }
 }
@@ -1434,6 +1452,27 @@ pub(crate) fn is_repo_name(name: &str) -> bool {
     })
 }
 
+/// The longest [`DaemonSettings::installation_name`].
+const MAX_INSTALLATION_NAME: usize = 64;
+
+/// An installation's name goes on one line of a claim's commit message, which
+/// is read line by line: one line of printable characters, not too long to
+/// read.
+fn validate_installation_name(name: &str) -> Result<()> {
+    let length = name.chars().count();
+    if name.trim().is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+        bail!(
+            "installation_name {name:?} must be one line of text, without control characters or spaces around it"
+        );
+    }
+    if length > MAX_INSTALLATION_NAME {
+        bail!(
+            "installation_name has {length} characters; it may have {MAX_INSTALLATION_NAME} at most"
+        );
+    }
+    Ok(())
+}
+
 /// A GitHub host is a host name, with an optional port: no scheme, path or
 /// spaces, which would make the clone URLs and links wrong.
 fn validate_github_host(host: &str) -> Result<()> {
@@ -1640,6 +1679,9 @@ impl Settings {
             );
         }
         validate_github_host(&self.daemon.github_host)?;
+        if let Some(name) = &self.daemon.installation_name {
+            validate_installation_name(name)?;
+        }
         self.daemon.wanaku.validate()
     }
 
@@ -1824,6 +1866,33 @@ mod tests {
                 "{bad}: {error:#}"
             );
         }
+    }
+
+    #[test]
+    fn the_installation_name_is_one_short_line() {
+        let settings = load(DAEMON, PROJECT).unwrap();
+        assert_eq!(settings.daemon.installation_name, None);
+        let daemon = format!("installation_name: build box 1\n{DAEMON}");
+        let settings = load(&daemon, PROJECT).unwrap();
+        let name = settings.daemon.installation_name.as_deref();
+        assert_eq!(name, Some("build box 1"));
+        let long = "x".repeat(MAX_INSTALLATION_NAME + 1);
+        for bad in [
+            "''",
+            "\"two\\nlines\"",
+            "\" padded \"",
+            "\"tab\\there\"",
+            &long,
+        ] {
+            let daemon = format!("installation_name: {bad}\n{DAEMON}");
+            let error = load(&daemon, PROJECT).unwrap_err();
+            assert!(
+                format!("{error:#}").contains("installation_name"),
+                "{bad}: {error:#}"
+            );
+        }
+        let longest = format!("installation_name: {}\n{DAEMON}", &long[1..]);
+        assert!(load(&longest, PROJECT).is_ok());
     }
 
     #[test]
@@ -2173,6 +2242,22 @@ mod tests {
         assert!(load(DAEMON, own).is_err());
         assert!(load(DAEMON, &format!("{tests}tickets_work: review\n")).is_err());
         assert!(load(DAEMON, &tests.replace("org/lib\n", "org/lib-tests\n")).is_err());
+    }
+
+    #[test]
+    fn shares_claims_only_when_asked() {
+        let plain = "repo: me/app\nagent: claude\nintake: {labels: [a]}\n";
+        assert!(
+            !load(DAEMON, plain).unwrap().projects[0]
+                .intake
+                .shared_claims
+        );
+        let shared = plain.replace("[a]}", "[a], shared_claims: true}");
+        assert!(
+            load(DAEMON, &shared).unwrap().projects[0]
+                .intake
+                .shared_claims
+        );
     }
 
     #[test]

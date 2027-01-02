@@ -367,6 +367,7 @@ fn daemon(d: &DaemonSettings) -> Value {
         "max_parallel": d.max_parallel,
         "gh": d.gh,
         "github_host": d.github_host,
+        "installation_name": d.installation_name,
         "bot_login": d.bot_login,
         "timezone": d.timezone,
         "web": d.web,

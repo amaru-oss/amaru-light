@@ -958,6 +958,28 @@ async fn an_issue_runs_a_workflow_without_a_pull_request_once() {
     assert_eq!(open.state, State::AwaitingReview);
 }
 
+/// An analysis keeps its claim, as nothing closes the issue: once a person
+/// maps the issue to a workflow that implements it, this installation still
+/// starts it, under its own claim.
+#[tokio::test]
+async fn an_analysed_issue_is_implemented_under_its_own_kept_claim() {
+    let fake = Fake::with_project("", SHARED).await;
+    map_workflow(&fake, crate::workflow::builtin::ANALYSIS_ID);
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    for _ in 0..3 {
+        Box::pin(settle(&scheduler)).await;
+    }
+    assert_eq!(states(&fake), [(1, State::Done)]);
+    let key = ("me/app".to_owned(), "github-1".to_owned());
+    assert!(fake.forge.state().claims.contains_key(&key), "kept");
+    default_workflow(&fake);
+    Box::pin(settle(&scheduler)).await;
+    let open = open(&fake, 1).unwrap();
+    assert_eq!(open.state, State::AwaitingReview, "{:?}", open.reason);
+    assert_eq!(open.claim.as_deref(), Some("github-1"));
+}
+
 #[tokio::test]
 async fn tests_for_another_repository_outlive_its_closed_item() {
     let fake = Fake::with_project("", "tickets_from: org/lib\n").await;
@@ -3290,7 +3312,7 @@ async fn two_conflicting_parents(fake: &Fake, scheduler: &Arc<Scheduler>) -> Str
 async fn parents_the_agent_cannot_merge_leave_a_ticket_waiting_until_one_moves() {
     let fake = Fake::new("").await;
     let scheduler = scheduler(&fake, Intake::Manual);
-    let second_branch = two_conflicting_parents(&fake, &scheduler).await;
+    let second_branch = Box::pin(two_conflicting_parents(&fake, &scheduler)).await;
     let comments = fake.forge.state().comments.len();
     // The agent gets one turn on the merge, and leaves it unfinished.
     std::fs::write(fake.dir.path().join("agent/leave-merge"), "").unwrap();
@@ -3652,4 +3674,247 @@ async fn a_failing_clean_command_does_not_run_at_every_poll() {
     };
     crate::cleanup::free_build(&fake.svc, &asked).await.unwrap();
     assert_eq!(runs(), 3);
+}
+
+/// The issues claimed so far, in the order they were claimed.
+fn claimed(fake: &Fake) -> Vec<u64> {
+    let mut all = fake.svc.store.recent(50).unwrap();
+    all.sort_unstable_by_key(|t| t.id);
+    all.iter().map(|t| t.number).collect()
+}
+
+/// More eligible issues than slots: each poll claims only what the free slots
+/// take, best ranked first, and an urgent issue that comes late goes before
+/// the older ones still on the forge.
+#[tokio::test]
+async fn the_intake_claims_only_what_the_free_slots_take() {
+    let intake = "intake: {labels: [amaru], priority_labels: [urgent]}\n";
+    let fake = Fake::with_project("", intake).await;
+    for number in 1..=5 {
+        fake.forge.update_issue(number, |_| {});
+    }
+    fake.forge
+        .update_issue(4, |i| i.labels.push("urgent".into()));
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let max = fake.svc.settings.daemon.max_parallel;
+    assert_eq!(max, 2);
+    scheduler.claim_new().await.unwrap();
+    assert_eq!(claimed(&fake), [4, 1]);
+    // Both queued: no slot is left to claim for.
+    scheduler.claim_new().await.unwrap();
+    assert_eq!(claimed(&fake), [4, 1]);
+
+    settle(&scheduler).await;
+    fake.forge
+        .update_issue(6, |i| i.labels.push("urgent".into()));
+    Box::pin(settle_claiming(&fake, &scheduler, 6, max)).await;
+    assert_eq!(claimed(&fake), [4, 1, 6, 2, 3, 5]);
+}
+
+/// Settle until `count` issues are claimed and every ticket waits for its
+/// review, checking that no poll claims more than `max`.
+async fn settle_claiming(fake: &Fake, scheduler: &Arc<Scheduler>, count: usize, max: usize) {
+    let done = || {
+        states(fake)
+            .iter()
+            .all(|(_, s)| *s == State::AwaitingReview)
+    };
+    for _ in 0..count {
+        let before = claimed(fake).len();
+        settle(scheduler).await;
+        assert!(claimed(fake).len() - before <= max, "{:?}", claimed(fake));
+        if claimed(fake).len() == count && done() {
+            return;
+        }
+    }
+    assert!(done(), "{:?}", states(fake));
+}
+
+/// A job that gives its slot back has the next issue claimed at the wake it
+/// sends, not at the next poll.
+#[tokio::test]
+async fn a_freed_slot_claims_the_next_issue_at_once() {
+    let fake = Fake::with_daemon("", "", "max_parallel: 1\n").await;
+    fake.forge.update_issue(1, |_| {});
+    fake.forge.update_issue(2, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    scheduler.maintain_woken().await;
+    assert_eq!(claimed(&fake), [1, 2]);
+}
+
+/// A milestone whose issues outnumber the slots is drained only once each is
+/// claimed, even when the poll that found no slot free leaves nothing busy:
+/// here the ticket that held the slot ends there, as its issue closed.
+#[tokio::test]
+async fn a_milestone_drain_waits_for_the_issues_left_for_want_of_a_slot() {
+    let fake = Fake::with_daemon("", "", "max_parallel: 1\n").await;
+    for number in 1..=2 {
+        fake.forge
+            .update_issue(number, |i| i.milestone = Some("M1".into()));
+    }
+    fake.claim(9).await;
+    fake.forge.update_issue(9, |i| i.open = false);
+    let intake = Intake::Milestone {
+        repo: "me/app".into(),
+        milestone: "M1".into(),
+    };
+    let scheduler = scheduler(&fake, intake);
+    let (_stop, stop_rx) = watch::channel(false);
+    let run = tokio::time::timeout(Duration::from_secs(60), Box::pin(scheduler.run(stop_rx)));
+    run.await.unwrap().unwrap();
+    assert_eq!(
+        states(&fake),
+        [
+            (1, State::AwaitingReview),
+            (2, State::AwaitingReview),
+            (9, State::Cancelled)
+        ]
+    );
+}
+
+/// A milestone whose listing fails at the poll after the first claim is not
+/// drained: the issue it could not see is still to claim.
+#[tokio::test]
+async fn a_failed_listing_does_not_end_a_milestone_drain() {
+    let fake = Fake::with_daemon("", "", "max_parallel: 1\n").await;
+    for number in 1..=2 {
+        fake.forge
+            .update_issue(number, |i| i.milestone = Some("M1".into()));
+    }
+    let intake = Intake::Milestone {
+        repo: "me/app".into(),
+        milestone: "M1".into(),
+    };
+    let scheduler = scheduler(&fake, intake);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    fake.forge.state().outage = Some("GitHub is down");
+    scheduler.claim_new().await.unwrap();
+    assert!(!scheduler.drained().unwrap());
+}
+
+/// The claims cannot be listed: no issue of the milestone starts this poll,
+/// and the drain waits for one that lists them instead of ending.
+#[tokio::test]
+async fn a_failed_claims_list_does_not_end_a_milestone_drain() {
+    let fake = Fake::with_project("", SHARED).await;
+    fake.forge
+        .update_issue(1, |i| i.milestone = Some("M1".into()));
+    fake.forge.state().claims_error = Some("gh: Bad Gateway (HTTP 502)".into());
+    let intake = Intake::Milestone {
+        repo: "me/app".into(),
+        milestone: "M1".into(),
+    };
+    let scheduler = scheduler(&fake, intake);
+    scheduler.claim_new().await.unwrap();
+    assert!(claimed(&fake).is_empty());
+    assert!(!scheduler.drained().unwrap());
+}
+
+/// A second project `repo` with the same agent and intake as `me/app`.
+pub(super) fn add_project(scheduler: &Arc<Scheduler>, repo: &str, agent: &str) {
+    let project = serde_json::json!({
+        "repo": repo, "agent": agent, "intake": { "labels": ["amaru"] },
+    });
+    let project = serde_json::from_value(project).unwrap();
+    scheduler.svc().store.save_project(&project).unwrap();
+    scheduler.live.reload().unwrap();
+}
+
+/// Two projects with more issues than slots: the slot that frees goes to the
+/// other project in turn, not always to the first one in the settings.
+#[tokio::test]
+async fn projects_take_the_freed_slots_in_turn() {
+    let fake = Fake::with_daemon("", "", "max_parallel: 1\n").await;
+    for number in 1..=3 {
+        fake.forge.update_issue(number, |_| {});
+    }
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    add_project(&scheduler, "me/web", "claude");
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let mut repos: Vec<String> = fake
+        .svc
+        .store
+        .recent(50)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.repo)
+        .collect();
+    repos.sort();
+    assert_eq!(repos, ["me/app", "me/web"]);
+}
+
+const SHARED: &str = "intake: {labels: [amaru], shared_claims: true}\n";
+
+/// Another installation holds issue 1: the intake passes over it, and lists
+/// the claims once for the whole poll.
+#[tokio::test]
+async fn the_intake_passes_over_the_issues_another_installation_holds() {
+    let fake = Fake::with_project("", SHARED).await;
+    for number in 1..=3 {
+        fake.forge.update_issue(number, |_| {});
+    }
+    let theirs = crate::forge::claim::Claim {
+        name: "github-1".into(),
+        installation: "another-installation".into(),
+        holder: "amaru-bot@elsewhere".into(),
+        since: "2027-01-01T09:00:00Z".into(),
+    };
+    let key = ("me/app".to_owned(), "github-1".to_owned());
+    fake.forge.state().claims.insert(key, theirs);
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    scheduler.claim_new().await.unwrap();
+    assert_eq!(claimed(&fake), [2, 3]);
+    assert_eq!(fake.forge.state().claim_calls, ["list me/app"]);
+}
+
+/// The claims cost a call only when an issue could start.
+#[tokio::test]
+async fn the_intake_lists_the_claims_only_when_an_issue_can_start() {
+    let fake = Fake::with_project("", SHARED).await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    scheduler.claim_new().await.unwrap();
+    fake.forge
+        .update_issue(1, |i| i.labels.push("needs-human".into()));
+    scheduler.claim_new().await.unwrap();
+    assert!(claimed(&fake).is_empty());
+    assert!(fake.forge.state().claim_calls.is_empty());
+}
+
+/// Without the setting, the intake never asks about claims.
+#[tokio::test]
+async fn the_intake_asks_nothing_of_claims_without_the_setting() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(claimed(&fake), [1]);
+    assert!(fake.forge.state().claim_calls.is_empty());
+}
+
+/// Without the Write role no claim can be made: the intake starts nothing,
+/// instead of blocking each issue with a comment and a label in turn.
+#[tokio::test]
+async fn the_intake_claims_nothing_without_the_right_to_make_claims() {
+    let fake = Fake::with_project("", SHARED).await;
+    {
+        let mut forge = fake.forge.state();
+        forge.pushable_repos = vec!["other/repo".into()];
+        forge.triage_repos = vec!["me/app".into()];
+    }
+    for number in 1..=3 {
+        fake.forge.update_issue(number, |_| {});
+    }
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    for _ in 0..3 {
+        Box::pin(settle(&scheduler)).await;
+    }
+    assert_eq!(states(&fake), []);
+    let forge = fake.forge.state();
+    assert!(forge.comments.is_empty(), "{:?}", forge.comments);
+    assert!(forge.labels.is_empty(), "{:?}", forge.labels);
+    assert!(forge.claim_calls.is_empty(), "{:?}", forge.claim_calls);
 }

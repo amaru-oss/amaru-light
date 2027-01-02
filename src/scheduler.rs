@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -78,6 +78,16 @@ pub struct Scheduler {
     /// Whether a pass freeing build output runs: it can take minutes, so it
     /// runs beside the loop, one at a time.
     freeing: Arc<AtomicBool>,
+    /// Whether the last intake left issues that may start unclaimed, for
+    /// want of a free slot: a milestone drain waits for them.
+    backlog: AtomicBool,
+    /// A job ended with its ticket out of the states that need a slot since
+    /// the last intake: the next wake claims new issues for it, without
+    /// waiting for the poll. A slot freed elsewhere, as when `maintain`
+    /// finds the issue closed, waits for the poll.
+    intake_due: AtomicBool,
+    /// The project the next intake starts with, counted round by round.
+    first_project: AtomicUsize,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -147,6 +157,9 @@ impl Scheduler {
             wake_ids: Mutex::default(),
             checking_access: Arc::default(),
             freeing: Arc::default(),
+            backlog: AtomicBool::new(false),
+            intake_due: AtomicBool::new(false),
+            first_project: AtomicUsize::new(0),
         }
     }
 
@@ -246,6 +259,13 @@ impl Scheduler {
                 log(&format!("ticket update failed: {e:#}"));
             }
         }
+        // The builds wait for the poll: this lists the issues only, once
+        // per project.
+        if self.intake_due.swap(false, Ordering::SeqCst)
+            && let Err(e) = self.claim_from_intake(false).await
+        {
+            log(&format!("intake after a freed slot failed: {e:#}"));
+        }
         if let Err(e) = self.dispatch() {
             log(&format!("dispatch after wake failed: {e:#}"));
         }
@@ -254,8 +274,9 @@ impl Scheduler {
     /// One round: check that the agents are signed in, claim new work,
     /// update tickets, start what can run, delete the worktrees of tickets
     /// that are finished, the merged branches no ticket uses any more and
-    /// the integration branches ended tickets could not delete, and free the
-    /// build output of the worktrees kept.
+    /// the integration branches ended tickets could not delete, let go of the
+    /// claims of finished tickets, and free the build output of the worktrees
+    /// kept.
     pub async fn tick(self: &Arc<Self>) -> Result<()> {
         self.resize();
         self.stop_cancelled();
@@ -272,6 +293,9 @@ impl Scheduler {
         let owed = crate::lifecycle::delete_owed_integrations(&self.svc(), &running).await;
         if let Err(e) = owed {
             log(&format!("integration branch cleanup failed: {e:#}"));
+        }
+        if let Err(e) = crate::lifecycle::release_claims(&self.svc(), &running).await {
+            log(&format!("claim release failed: {e:#}"));
         }
         self.free_build();
         result
@@ -325,6 +349,8 @@ impl Scheduler {
 
     async fn poll(self: &Arc<Self>) -> Result<()> {
         self.check_agents().await;
+        // This intake covers what the woken jobs freed so far.
+        self.intake_due.store(false, Ordering::SeqCst);
         self.claim_new().await?;
         self.claim_reviews().await?;
         self.claim_backports().await?;
@@ -376,6 +402,10 @@ impl Scheduler {
             .iter()
             .all(|p| self.can_work(p))
         {
+            return Ok(false);
+        }
+        // Issues left for want of a slot start at a later poll.
+        if self.backlog.load(Ordering::SeqCst) {
             return Ok(false);
         }
         let svc = self.svc();

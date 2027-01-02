@@ -5,7 +5,7 @@ use crate::{
     forge::{Feedback, FeedbackKind},
     scheduler::{
         Intake, Scheduler,
-        tests::{kinds, open, scheduler, settle, states},
+        tests::{add_project, kinds, open, scheduler, settle, states},
     },
     testing::Fake,
     ticket::{State, Ticket},
@@ -209,9 +209,36 @@ async fn a_limit_stops_every_ticket_on_the_login_and_no_other() {
 
     fake.buy_usage();
     try_now(&fake);
+    // #1 and #2 take both slots again: #4 is claimed once they are done.
+    settle(&scheduler).await;
     settle(&scheduler).await;
     let all = [1, 2, 3, 4].map(|n| (n, State::AwaitingReview));
     assert_eq!(states(&fake), all);
+}
+
+/// Tickets that wait for a usage limit leave their place in the intake's
+/// budget: a project whose agent signs in elsewhere goes on claiming.
+#[tokio::test]
+async fn tickets_stopped_by_a_limit_leave_the_intake_to_another_login() {
+    let fake = Fake::new("").await;
+    fake.limit(HOUR, "");
+    fake.claim(1).await;
+    fake.claim(2).await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    settle(&scheduler).await;
+    assert_eq!(waits_for(&fake, 1), Some(the_limit(&fake)));
+    assert_eq!(waits_for(&fake, 2), Some(the_limit(&fake)));
+
+    let scheduler = self::scheduler(&fake, Intake::Autonomous);
+    add_project(&scheduler, "me/web", &work_profile(&fake));
+    // #1 and #2 have the working label: the fake forge offers 3 and 4 to
+    // me/web, and to me/app, whose agent may not work.
+    fake.forge.update_issue(3, |_| {});
+    fake.forge.update_issue(4, |_| {});
+    settle(&scheduler).await;
+    let recent = fake.svc.store.recent(50).unwrap();
+    let web = recent.iter().filter(|t| t.repo == "me/web").count();
+    assert_eq!(web, 2, "both slots go to me/web: {recent:?}");
 }
 
 /// With self review off its step takes no turn, so that it and the publish

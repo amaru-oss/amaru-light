@@ -23,7 +23,9 @@ async fn reviewing(extra: &str) -> (Fake, Arc<Scheduler>) {
     let project = format!("pr_review: {{enabled: true{extra}}}\n");
     let fake = Fake::with_project("", &project).await;
     let scheduler = scheduler(&fake, Intake::Autonomous);
-    settle(&scheduler).await;
+    // Boxed: with the fake, the poll's future is too large to keep on the
+    // stack of every test (clippy's `large_futures` on x86_64).
+    Box::pin(settle(&scheduler)).await;
     (fake, scheduler)
 }
 
@@ -229,7 +231,9 @@ async fn reviewing_as_the_bot(extra: &str) -> (Fake, Arc<Scheduler>) {
     let fake = Fake::with_daemon("", &project, "bot_login: amaru-bot\n").await;
     fake.forge.state().login = Some("amaru-bot".into());
     let scheduler = scheduler(&fake, Intake::Autonomous);
-    settle(&scheduler).await;
+    // Boxed: with the fake, the poll's future is too large to keep on the
+    // stack of every test (clippy's `large_futures` on x86_64).
+    Box::pin(settle(&scheduler)).await;
     (fake, scheduler)
 }
 
@@ -923,7 +927,9 @@ async fn reviewing_and_cleaning() -> (Fake, Arc<Scheduler>) {
                    workspace:\n  clean: {run: \"sh clean.sh\", after: 0s}\n";
     let fake = Fake::with_project("", project).await;
     let scheduler = scheduler(&fake, Intake::Autonomous);
-    settle(&scheduler).await;
+    // Boxed: with the fake, the poll's future is too large to keep on the
+    // stack of every test (clippy's `large_futures` on x86_64).
+    Box::pin(settle(&scheduler)).await;
     (fake, scheduler)
 }
 
@@ -983,4 +989,36 @@ async fn never_runs_the_clean_command_in_a_reviewed_pull_request() {
         .iter()
         .any(|w| w.build.as_ref().is_some_and(|b| b.cleanable));
     assert!(!offered, "{shown:?}");
+}
+
+/// A review of someone else's pull request takes no claim: another
+/// installation's `pull_request-N` neither stops it nor makes the intake
+/// queue a review again at every poll.
+#[tokio::test]
+async fn a_review_takes_no_claim_and_is_not_queued_again() {
+    let project = "intake: {labels: [amaru], shared_claims: true}\npr_review: {enabled: true}\n";
+    let fake = Fake::with_project("", project).await;
+    let theirs = crate::forge::claim::Claim {
+        name: "pull_request-300".into(),
+        installation: "another-installation".into(),
+        holder: "amaru-bot@elsewhere".into(),
+        since: "2027-01-01T09:00:00Z".into(),
+    };
+    let key = ("me/app".to_owned(), "pull_request-300".to_owned());
+    fake.forge.state().claims.insert(key, theirs);
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    Box::pin(settle(&scheduler)).await;
+    fake.push_pull(300, "parser.txt", "new").await;
+    for _ in 0..3 {
+        Box::pin(settle(&scheduler)).await;
+    }
+    assert_eq!(reviews(&fake).len(), 1);
+    let all = fake.svc.store.recent(10).unwrap();
+    assert_eq!(all.len(), 1, "{all:#?}");
+    assert_eq!((all[0].goal(), all[0].state), (Goal::Review, State::Done));
+    let calls = fake.forge.state().claim_calls.clone();
+    assert!(
+        !calls.iter().any(|c| c.contains("pull_request")),
+        "{calls:?}"
+    );
 }

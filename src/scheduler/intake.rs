@@ -9,6 +9,7 @@ use crate::{
     workflow::records::Item,
 };
 use anyhow::Result;
+use std::sync::atomic::Ordering;
 
 /// Whether `dependency` has an open pull request, through a ticket in the store
 /// or an external PR on the forge, or is one, or its ticket is done with one:
@@ -127,35 +128,106 @@ async fn release_if_left(
     svc.store.release_held(ticket.id)
 }
 
+/// Whether the account is known to lack the Write role that claims need in a
+/// project with shared claims. Each issue would then block on its claim, with
+/// a comment and perhaps the blocked label, which then keeps the installations
+/// that may claim it off it too: the intake starts none. The access check tells
+/// people why; the rights are learned once, and again at each access check.
+async fn cannot_claim(svc: &Services, project: &ProjectSettings) -> bool {
+    if !project.intake.shared_claims || !svc.below_write(&project.repo).await {
+        return false;
+    }
+    log(&format!(
+        "{}: no issue is claimed: intake.shared_claims needs the Write role there",
+        project.repo
+    ));
+    true
+}
+
 impl Scheduler {
+    /// Claim the failed builds, and new issues for the free worker slots.
     pub(super) async fn claim_new(&self) -> Result<()> {
-        let svc = self.svc();
-        let projects = svc.settings.projects.clone();
-        for project in &projects {
-            if !self.can_work(project) {
-                continue;
-            }
-            if matches!(self.intake, Intake::Autonomous) {
-                Box::pin(super::builds::claim(&svc, project)).await;
-            }
-            let found = match &self.intake {
-                Intake::Autonomous => self.autonomous(project).await,
-                Intake::Milestone { repo, milestone }
-                    if repo.eq_ignore_ascii_case(&project.repo) =>
-                {
-                    self.svc().source.milestone(repo, milestone).await
-                }
-                Intake::Milestone { .. } | Intake::Manual => continue,
-            };
-            match found {
-                Ok(issues) => {
-                    self.release_held(project, &issues).await?;
-                    self.claim_ready(project, issues).await?;
-                }
-                Err(e) => log(&format!("{}: cannot list issues: {e:#}", project.repo)),
+        self.claim_from_intake(true).await
+    }
+
+    /// Claim new issues for the free worker slots (see [`Scheduler::budget`]),
+    /// and the failed builds too when `builds` is set; note in `backlog`
+    /// whether startable issues were left unclaimed.
+    ///
+    /// Each call starts one project further down the list, so that a project
+    /// with a long backlog does not take every slot that frees from the
+    /// projects after it.
+    pub(super) async fn claim_from_intake(&self, builds: bool) -> Result<()> {
+        let projects = self.svc().settings.projects.clone();
+        let first = self.first_project.fetch_add(1, Ordering::SeqCst) % projects.len().max(1);
+        let mut backlog = false;
+        for project in projects.iter().cycle().skip(first).take(projects.len()) {
+            if self.can_work(project) {
+                backlog |= self.claim_in(project, builds).await?;
             }
         }
+        self.backlog.store(backlog, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// `claim_from_intake` for one project; true when startable issues may be
+    /// left unclaimed.
+    async fn claim_in(&self, project: &ProjectSettings, builds: bool) -> Result<bool> {
+        let svc = self.svc();
+        if builds && matches!(self.intake, Intake::Autonomous) {
+            Box::pin(super::builds::claim(&svc, project)).await;
+        }
+        let milestone = match &self.intake {
+            Intake::Autonomous => None,
+            Intake::Milestone { repo, milestone } if repo.eq_ignore_ascii_case(&project.repo) => {
+                Some((repo, milestone))
+            }
+            Intake::Milestone { .. } | Intake::Manual => return Ok(false),
+        };
+        // Every slot is taken or soon needed: the issues wait on the forge,
+        // where the other installations see them too, and are ranked again
+        // when a slot frees. Nothing is listed, so a milestone cannot tell
+        // whether any is left: it waits. Nor are held issues that left the
+        // intake let go: that only lets them be claimed again, which waits
+        // for a free slot anyway.
+        let budget = self.budget()?;
+        if budget == 0 {
+            return Ok(milestone.is_some());
+        }
+        if cannot_claim(&svc, project).await {
+            return Ok(milestone.is_some());
+        }
+        match self.selected(project, milestone).await {
+            Ok(issues) => {
+                self.release_held(project, &issues).await?;
+                self.claim_ready(project, issues, budget).await
+            }
+            // A milestone cannot tell what is left either: it waits for a
+            // poll that lists its issues.
+            Err(e) => {
+                log(&format!("{}: cannot list issues: {e:#}", project.repo));
+                Ok(milestone.is_some())
+            }
+        }
+    }
+
+    /// How many issues the intake may claim now: `max_parallel` less the
+    /// tickets that hold a worker slot or will soon need one
+    /// ([`crate::ticket::State::needs_slot`]). `CHECKING` counts although
+    /// checks that run elsewhere hold no slot, since the ticket comes back to
+    /// one within minutes. Tickets that wait for a person or another issue
+    /// (`AWAITING_REVIEW`, `WAITING`, `BLOCKED`) do not count: they would stop
+    /// the intake for days. Nor do tickets held back by a usage limit or a
+    /// signed-out agent: they may wait as long, and another project's agent
+    /// may still work. Issues claimed by hand are never limited.
+    fn budget(&self) -> Result<usize> {
+        let svc = self.svc();
+        let unfinished = svc.store.unfinished()?;
+        let busy = unfinished
+            .iter()
+            .filter(|t| t.state.needs_slot() && !self.held_back(t))
+            .count();
+        Ok(svc.settings.daemon.max_parallel.saturating_sub(busy))
     }
 
     /// Let go of the held issues that left the intake: when one
@@ -185,6 +257,19 @@ impl Scheduler {
         Ok(())
     }
 
+    /// The open issues of the `milestone` (its repository and name), or
+    /// without one those the project's intake selects.
+    async fn selected(
+        &self,
+        project: &ProjectSettings,
+        milestone: Option<(&String, &String)>,
+    ) -> Result<Vec<Issue>> {
+        match milestone {
+            None => self.autonomous(project).await,
+            Some((repo, milestone)) => self.svc().source.milestone(repo, milestone).await,
+        }
+    }
+
     /// The issues the project's intake selects.
     async fn autonomous(&self, project: &ProjectSettings) -> Result<Vec<Issue>> {
         let mut labels = project.intake.labels.clone();
@@ -196,31 +281,48 @@ impl Scheduler {
         self.svc().source.eligible(&project.repo, &selector).await
     }
 
-    /// Claim issues that can start now, best ranked first.
-    async fn claim_ready(&self, project: &ProjectSettings, mut issues: Vec<Issue>) -> Result<()> {
+    /// Claim up to `budget` issues that can start now, best ranked first.
+    /// True when the budget ran out before the list did, or the claims could
+    /// not be listed: what is left may still start.
+    async fn claim_ready(
+        &self,
+        project: &ProjectSettings,
+        mut issues: Vec<Issue>,
+        budget: usize,
+    ) -> Result<bool> {
         issues.sort_by_key(|i| rank(i, &project.intake.priority_labels));
         let origin = match self.intake {
             Intake::Milestone { .. } => Origin::Milestone,
             _ => Origin::Autonomous,
         };
         let kind = project.provider().kind();
-        for issue in issues {
-            self.claim_if_ready(project, &kind, origin, &issue).await?;
+        let mut left = budget;
+        let mut issues = issues.into_iter();
+        let mut claims = Claims::default();
+        for issue in issues.by_ref() {
+            let ready = (project, &kind, origin, &mut claims);
+            if self.claim_if_ready(ready, &issue).await? {
+                left -= 1;
+                if left == 0 {
+                    break;
+                }
+            }
         }
-        Ok(())
+        // Without the claims no issue could start: what is left may start at a
+        // poll that lists them, as with a failed list of the issues.
+        Ok(!issues.as_slice().is_empty() || matches!(claims, Claims::Failed))
     }
 
-    /// Claim one issue if it can start. Skipping an issue that cannot be
-    /// checked is safer than starting it (it may have a pull request already),
-    /// and must not stop the other issues and projects of this poll.
+    /// Claim one issue if it can start, and say whether it was claimed.
+    /// Skipping an issue that cannot be checked is safer than starting it (it
+    /// may have a pull request already), and must not stop the other issues
+    /// and projects of this poll.
     async fn claim_if_ready(
         &self,
-        project: &ProjectSettings,
-        kind: &Kind,
-        origin: Origin,
+        (project, kind, origin, claims): (&ProjectSettings, &Kind, Origin, &mut Claims),
         issue: &Issue,
-    ) -> Result<()> {
-        let start = match self.can_start(project, issue).await {
+    ) -> Result<bool> {
+        let start = match self.can_start(project, issue, claims).await {
             Ok(start) => start,
             Err(e) => {
                 log(&format!(
@@ -231,7 +333,7 @@ impl Scheduler {
             }
         };
         if !start {
-            return Ok(());
+            return Ok(false);
         }
         let new = crate::db::NewIssue {
             kind,
@@ -239,10 +341,11 @@ impl Scheduler {
             goal: crate::ticket::Goal::Implement,
             origin,
         };
-        if let Some(ticket) = self.svc().store.claim_issue(&project.repo, &new)? {
-            log(&format!("claimed {}", ticket.reference()));
-        }
-        Ok(())
+        let Some(ticket) = self.svc().store.claim_issue(&project.repo, &new)? else {
+            return Ok(false);
+        };
+        log(&format!("claimed {}", ticket.reference()));
+        Ok(true)
     }
 
     /// Not skipped, not taken, and every dependency already has a pull
@@ -251,7 +354,12 @@ impl Scheduler {
     /// person whether to babysit or take over that pull request
     /// (`Job::try_adopt_existing`), instead of the issue being passed over
     /// without a word.
-    async fn can_start(&self, project: &ProjectSettings, issue: &Issue) -> Result<bool> {
+    async fn can_start(
+        &self,
+        project: &ProjectSettings,
+        issue: &Issue,
+        claims: &mut Claims,
+    ) -> Result<bool> {
         let svc = self.svc();
         if !issue.open
             || svc
@@ -271,6 +379,60 @@ impl Scheduler {
                 return Ok(false);
             }
         }
-        Ok(true)
+        Ok(!claims.held(&svc, project, issue).await?)
+    }
+}
+
+/// The claims in a project's repository (`intake.shared_claims`), listed once
+/// per poll, and only when an issue passed every other check: one GitHub call
+/// per project and poll at most, none when nothing can start.
+#[derive(Default)]
+pub(super) enum Claims {
+    #[default]
+    Unread,
+    Listed(Vec<String>),
+    /// The list could not be read: no issue starts this poll, since its
+    /// claim would likely fail as well.
+    Failed,
+}
+
+impl Claims {
+    /// Whether another installation holds `issue`. This installation's own
+    /// claims are those of its unfinished tickets, which the intake skips
+    /// before it asks, and those its DONE tickets keep for an issue that
+    /// stays open, such as an analysed one: that issue may start again here,
+    /// as when a person has it implemented next, and its job finds the claim
+    /// its own. Telling those apart costs two GitHub calls, only for a listed
+    /// issue that a DONE ticket here worked on.
+    async fn held(
+        &mut self,
+        svc: &Services,
+        project: &ProjectSettings,
+        issue: &Issue,
+    ) -> Result<bool> {
+        if !project.intake.shared_claims {
+            return Ok(false);
+        }
+        if matches!(self, Self::Unread) {
+            *self = match svc.forge.claims(&project.repo).await {
+                Ok(names) => Self::Listed(names),
+                Err(e) => {
+                    *self = Self::Failed;
+                    return Err(e.context("cannot list the claims"));
+                }
+            };
+        }
+        let name = crate::forge::claim::name(&project.provider().issue(issue.number));
+        let listed = match self {
+            Self::Listed(names) => names.contains(&name),
+            Self::Unread | Self::Failed => anyhow::bail!("the claims could not be listed"),
+        };
+        let kind = project.provider().kind();
+        if !listed || !svc.store.was_done(&project.repo, &kind, issue.number)? {
+            return Ok(listed);
+        }
+        let me = svc.store.installation_id()?;
+        let held = svc.forge.claim(&project.repo, &name).await?;
+        Ok(held.is_none_or(|claim| claim.installation != me))
     }
 }

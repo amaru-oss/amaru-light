@@ -15,6 +15,7 @@ use simhub::{Comment, Fault, Item, JiraIssue, Simhub};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -139,7 +140,8 @@ impl Daemon {
 /// A running `amaru serve`, the simhub it talks to and the scripted agent.
 struct World {
     dir: tempfile::TempDir,
-    hub: Simhub,
+    /// Shared by the daemons of several installations ([`World::beside`]).
+    hub: Arc<Simhub>,
     daemon: Option<Daemon>,
     /// The servers the daemon reaches without the proxy to simhub.
     direct: &'static str,
@@ -160,7 +162,20 @@ impl World {
         write_files(dir.path(), setup, &hub);
         Self {
             dir,
-            hub,
+            hub: Arc::new(hub),
+            daemon: None,
+            direct: "",
+        }
+    }
+
+    /// Another installation, with files, a store and an agent of its own, on
+    /// the simhub of `other`.
+    fn beside(other: &Self, setup: &Setup) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        write_files(dir.path(), setup, &other.hub);
+        Self {
+            dir,
+            hub: Arc::clone(&other.hub),
             daemon: None,
             direct: "",
         }
@@ -1199,10 +1214,37 @@ async fn waits_for_slot(world: &World, number: u64, before: usize) {
     world.until(&what, |w| slot_waits(w, number) > before).await;
 }
 
+/// Whether the ticket for issue `number` exists.
+async fn has_ticket(world: &World, number: u64) -> bool {
+    let tickets = world.tickets().await;
+    tickets.iter().any(|t| t["number"] == number)
+}
+
+/// Wait until a whole poll went by, intake and all, and check that issue
+/// `number` has no ticket still; `pr` is a pull request the daemon polls.
+async fn unclaimed_after_a_poll(world: &World, pr: u64, number: u64) {
+    polled_twice(world, pr).await;
+    assert!(
+        !has_ticket(world, number).await,
+        "no slot is free for #{number}"
+    );
+}
+
+/// Open an issue without the intake's label, claim it on the web page, and
+/// return its number. Claims by hand do not wait for a free slot.
+async fn claim_by_hand(world: &World, title: &str) -> u64 {
+    let number = world.hub.open_issue("me/app", issue(title, &[])).unwrap();
+    let claim = json!({ "issue": format!("me/app#{number}") });
+    let (status, claimed) = call(world, "POST", "/api/tickets", &claim).await;
+    assert_eq!(status, 201, "{claimed}");
+    number
+}
+
 /// With one worker slot, a review round goes before a ticket that has not
-/// started, even one that waited longer: B waits for the slot while C
-/// implements, A's review round comes in after it, and A gets the slot
-/// first when C lets go of it.
+/// started, even one that waited longer: B, claimed by hand (the intake would
+/// leave it on GitHub with no slot free), waits for the slot while C
+/// implements, A's review round comes in after it, and A gets the slot first
+/// when C lets go of it.
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_review_round_gets_the_slot_before_a_new_ticket() {
@@ -1219,8 +1261,7 @@ async fn a_review_round_gets_the_slot_before_a_new_ticket() {
     world
         .until("C holds the slot", |w| w.turns().len() == 2)
         .await;
-    let b = world.hub.open_issue("me/app", issue("Add B", &["amaru"]));
-    let b = b.unwrap();
+    let b = claim_by_hand(&world, "Add B").await;
     waits_for_slot(&world, b, 0).await;
     // Count A's waits before its review round, so that only the round's
     // wait counts.
@@ -1277,8 +1318,58 @@ async fn a_finished_ticket_keeps_the_slot_up_to_its_pull_request() {
     check_invariants(&world);
 }
 
+/// Three labelled issues and one worker slot: the daemon claims one issue at a
+/// time, the urgent one first, and the next only once the one before has its
+/// pull request. The others wait on GitHub meanwhile, not in the daemon.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn claims_one_issue_per_free_slot_best_ranked_first() {
+    let setup = Setup {
+        policy: "poll_interval: 1s, bot_login: bot, guard_enabled: false, max_parallel: 1",
+        intake: ", priority_labels: [urgent]",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let issues: Vec<u64> = [&["amaru"][..], &["amaru"], &["amaru", "urgent"]]
+        .iter()
+        .map(|labels| world.hub.open_issue("me/app", issue("Add it", labels)))
+        .map(Result::unwrap)
+        .collect();
+    world.start();
+    for number in &issues {
+        world.wait_for(*number, "AWAITING_REVIEW").await;
+    }
+    claimed_in_turn(&world.log(), issues[2], &issues[..2]);
+    assert_eq!(world.hub.pulls("me/app").len(), 3);
+    check_invariants(&world);
+}
+
+/// Check in the daemon's `log` that `first` was claimed first, then each of
+/// `rest` in some order, each only once the one before had its pull request.
+fn claimed_in_turn(log: &str, first: u64, rest: &[u64]) {
+    let claimed = |n: &u64| logged_where(log, &format!("claimed me/app#{n}\n"));
+    let mut order = rest.to_vec();
+    order.sort_by_key(claimed);
+    order.insert(0, first);
+    for pair in order.windows(2) {
+        let published = format!("me/app#{}: PUBLISHING -> AWAITING_REVIEW", pair[0]);
+        assert!(
+            logged_where(log, &published) < claimed(&pair[1]),
+            "#{} was claimed before #{} had its pull request:\n{log}",
+            pair[1],
+            pair[0]
+        );
+    }
+}
+
+/// Where `line` first is in the daemon's `log`.
+fn logged_where(log: &str, line: &str) -> usize {
+    log.find(line)
+        .unwrap_or_else(|| panic!("never logged {line:?}:\n{log}"))
+}
+
 /// Cancelling a ticket stops its agent in the middle of a turn: the one worker
-/// slot goes to the next ticket, although the agent would never have ended.
+/// slot goes to the next issue, although the agent would never have ended.
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_cancelled_ticket_stops_its_agent_and_frees_the_slot() {
@@ -1289,7 +1380,8 @@ async fn a_cancelled_ticket_stops_its_agent_and_frees_the_slot() {
     let mut world = World::new(&setup).await;
     // Nobody opens the gate: only a stop ends the second turn.
     let _gate = hold_second_implement_turn(&world);
-    world.issue_to_pull_request().await;
+    let (a, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, a, &ticket).await;
     let b = world.hub.open_issue("me/app", issue("Add B", &["amaru"]));
     let b = b.unwrap();
     world
@@ -1297,7 +1389,7 @@ async fn a_cancelled_ticket_stops_its_agent_and_frees_the_slot() {
         .await;
     let c = world.hub.open_issue("me/app", issue("Add C", &["amaru"]));
     let c = c.unwrap();
-    waits_for_slot(&world, c, 0).await;
+    unclaimed_after_a_poll(&world, pr, c).await;
 
     let ticket = world.wait_for(b, "IMPLEMENTING").await;
     let path = format!("/api/tickets/{}/cancel", ticket["id"]);
@@ -8550,4 +8642,205 @@ async fn a_project_reviews_with_a_workflow_of_its_own() {
     // The first step's reviewer took no second turn.
     assert_eq!(kinds(&world), ["review_pr"; 3]);
     check_invariants(&world);
+}
+
+/// Two installations that share `me/app` and its bot account.
+const SHARED: Setup = Setup {
+    intake: ", shared_claims: true",
+    fork: "",
+    ..DEFAULT
+};
+
+/// The claims in `me/app`, as `git for-each-ref` names them.
+async fn claim_refs(world: &World) -> Vec<String> {
+    let repo = world.hub.remotes().join("me/app.git");
+    let refs = git(
+        &repo,
+        &["for-each-ref", "--format=%(refname)", "refs/amaru/claims/"],
+    )
+    .await;
+    refs.lines().map(str::to_owned).collect()
+}
+
+/// Claim issue `number` by hand on both installations at once.
+async fn claim_on_both(one: &World, two: &World, number: u64) {
+    let claim = json!({ "issue": format!("me/app#{number}") });
+    let (first, second) = tokio::join!(
+        call(one, "POST", "/api/tickets", &claim),
+        call(two, "POST", "/api/tickets", &claim)
+    );
+    assert_eq!((first.0, second.0), (201, 201), "{first:?} {second:?}");
+}
+
+/// Which of the two installations works on issue `number`, and the ticket of
+/// the other, which stopped.
+async fn winner_and_loser<'a>(
+    one: &'a World,
+    two: &'a World,
+    number: u64,
+) -> (&'a World, &'a World, Value) {
+    let ended = |t: &Value| t["state"] == "AWAITING_REVIEW" || t["state"] == "CANCELLED";
+    let a = one.ticket_where(number, "it works or stops", ended).await;
+    let b = two.ticket_where(number, "it works or stops", ended).await;
+    if a["state"] == "AWAITING_REVIEW" {
+        (one, two, b)
+    } else {
+        (two, one, a)
+    }
+}
+
+/// Wait until `me/app` holds no claim.
+async fn claims_released(world: &World) {
+    for _ in 0..120 {
+        if claim_refs(world).await.is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!(
+        "the claims stay: {:?}\n{}",
+        claim_refs(world).await,
+        world.log()
+    );
+}
+
+/// Both installations start the same issue at the same time: one works on
+/// it, the other stops before any agent turn; once the pull request merges,
+/// the claim goes.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn two_installations_never_work_on_the_same_issue() {
+    let mut one = World::new(&SHARED).await;
+    one.hub.grant("me/app", "bot").unwrap();
+    let mut two = World::beside(&one, &SHARED);
+    one.start();
+    two.start();
+    // Not labelled: only the two hand claims start it, at once.
+    let number = one
+        .hub
+        .open_issue("me/app", issue("Add a feature", &[]))
+        .unwrap();
+    claim_on_both(&one, &two, number).await;
+    let (winner, loser, lost) = winner_and_loser(&one, &two, number).await;
+    assert_eq!(lost["state"], "CANCELLED", "{lost:#?}");
+    let reason = lost["reason"].as_str().unwrap_or_default();
+    assert!(reason.starts_with("claimed by bot@"), "{reason}");
+    assert!(loser.turns().is_empty(), "{:#?}", loser.turns());
+    assert!(!winner.turns().is_empty());
+    assert_eq!(one.hub.pulls("me/app").len(), 1);
+    let held = format!("refs/amaru/claims/github-{number}");
+    assert_eq!(claim_refs(&one).await, [held]);
+    let ticket = winner.wait_for(number, "AWAITING_REVIEW").await;
+    merge(winner, &ticket, number).await;
+    claims_released(&one).await;
+    check_invariants(&one);
+    check_invariants(&two);
+}
+
+/// With the setting off, the daemon makes no claim call to GitHub.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn without_shared_claims_no_claim_reaches_github() {
+    let mut world = World::new(&DEFAULT).await;
+    let (_, ticket) = world.issue_to_pull_request().await;
+    assert_eq!(ticket["state"], "AWAITING_REVIEW");
+    let requests = world.hub.requests();
+    let claims = requests
+        .iter()
+        .filter(|r| {
+            r.contains("amaru/claims") || r.contains("/git/refs") || r.contains("/git/commits")
+        })
+        .collect::<Vec<_>>();
+    assert!(claims.is_empty(), "{claims:?}");
+    check_invariants(&world);
+}
+
+/// Run `amaru` with `args` and give back what it printed; it must succeed.
+async fn amaru_says(world: &World, args: &[&str]) -> String {
+    let out = world.amaru(args).output().await.unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "amaru {args:?}: {error}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// An installation claims an issue and goes away: a person sees its claim with
+/// `amaru claims` and releases it, and another installation claims the issue.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_person_releases_the_claim_an_installation_left() {
+    let mut gone = World::new(&SHARED).await;
+    gone.hub.grant("me/app", "bot").unwrap();
+    gone.start();
+    let number = claim_by_hand(&gone, "Add a feature").await;
+    gone.wait_for(number, "AWAITING_REVIEW").await;
+    gone.kill().await;
+    let mut other = World::beside(&gone, &SHARED);
+    other.start();
+    let name = format!("github-{number}");
+    let listed = amaru_says(&other, &["claims", "me/app"]).await;
+    assert!(listed.starts_with(&format!("{name}  bot@")), "{listed}");
+    assert!(listed.contains("  since 20"), "{listed}");
+    assert!(!listed.contains("this installation"), "{listed}");
+    let released = amaru_says(&other, &["claims", "release", "me/app", &name]).await;
+    assert_eq!(released.trim(), format!("released {name} in me/app"));
+    assert!(claim_refs(&other).await.is_empty());
+    let claim = json!({ "issue": format!("me/app#{number}") });
+    let (status, answer) = call(&other, "POST", "/api/tickets", &claim).await;
+    assert_eq!(status, 201, "{answer}");
+    let ticket = other
+        .ticket_where(number, "it holds the claim", |t| {
+            t["claim"] == name.as_str()
+        })
+        .await;
+    assert_ne!(ticket["state"], "CANCELLED", "{ticket:#?}");
+    let listed = amaru_says(&other, &["claims", "me/app"]).await;
+    assert!(listed.contains("(this installation)"), "{listed}");
+    check_invariants(&other);
+}
+
+/// Without write access to `me/app` no claim can be made: the ticket blocks
+/// before any agent turn, and the project's access check says why.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn shared_claims_without_write_access_start_no_work() {
+    let setup = Setup {
+        intake: ", shared_claims: true",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let labelled = world.hub.open_issue("me/app", issue("Fix it", &["amaru"]));
+    let labelled = labelled.unwrap();
+    world.start();
+    let number = claim_by_hand(&world, "Add a feature").await;
+    let ticket = world.wait_for(number, "BLOCKED").await;
+    let reason = ticket["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("needs the Write role"), "{reason}");
+    // The intake starts nothing: the labelled issue would block on its claim
+    // too, with a comment and a label.
+    assert!(
+        !has_ticket(&world, labelled).await,
+        "#{labelled} was claimed"
+    );
+    let log = world.log();
+    assert!(log.contains("no issue is claimed"), "{log}");
+    let item = world.hub.item("me/app", labelled).unwrap();
+    assert_eq!(bot_comments(&item).count(), 0);
+    assert!(world.turns().is_empty(), "{:#?}", world.turns());
+    let checks = claims_checked(&world).await;
+    assert!(checks.contains("needs the Write role"), "{checks}");
+    check_invariants(&world);
+}
+
+/// The access checks of the project, once they have checked the claims.
+async fn claims_checked(world: &World) -> String {
+    let mut checks = String::new();
+    for _ in 0..60 {
+        let (_, info) = api_json(world, "GET", "/api/info").await;
+        checks = info["projects"][0]["access"]["checks"].to_string();
+        if checks.contains("github:claims") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    checks
 }

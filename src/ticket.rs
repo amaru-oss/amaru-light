@@ -627,6 +627,8 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u64>, D::Er
 /// Every `Option` field is `#[serde(default)]`: a missing one reads as None
 /// either way, and the default keeps the derived `Deserialize` within
 /// clippy's stack frame limit, which a field without it uses up faster.
+/// A text that is rarely set is an `Option<Box<str>>` for the same limit: it
+/// reads and writes as an `Option<String>` does, in 16 bytes instead of 24.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Ticket {
     pub id: i64,
@@ -720,7 +722,7 @@ pub struct Ticket {
     /// (`Job::require_rebase_left`). Cleared once the branch sits on its
     /// base, when the pull request moves to another base, and by `unblock`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rebase_given_up_at: Option<String>,
+    pub rebase_given_up_at: Option<Box<str>>,
     /// The branch still to be deleted from the repository it was pushed to,
     /// once the pull request merged (`delete_merged_branches`). Set while
     /// another ticket still needs it (`Store::branch_in_use`), such as a
@@ -842,6 +844,12 @@ pub struct Ticket {
     /// `origin` is still there.
     #[serde(default)]
     pub lease: Option<String>,
+    /// The claim the ticket holds in the project's repository
+    /// (`intake.shared_claims`), by name, such as `github-12`: set once the
+    /// ref is made, and cleared when the scheduler deletes it, or keeps it
+    /// for an issue that stays open (`lifecycle::claim`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<Box<str>>,
     /// The commit `origin` had on the branch when the daemon last pushed or
     /// took it in: commits on `origin` past it were pushed by someone else —
     /// the pull request's author, or the owner pushing to the branch. The
@@ -859,7 +867,7 @@ pub struct Ticket {
     /// Who skipped the checks of the change being published, if anyone:
     /// the operator, from the `web` or the `command line`.
     #[serde(default)]
-    pub checks_skipped_by: Option<String>,
+    pub checks_skipped_by: Option<Box<str>>,
     /// Turns the agent was given to rebase the branch onto a base that
     /// moved, since the branch was last pushed.
     #[serde(default)]
@@ -871,7 +879,7 @@ pub struct Ticket {
     /// The agent that gave a second opinion on checks the ticket's agent
     /// could not fix, since the fix budget was last reset.
     #[serde(default)]
-    pub second_opinion: Option<String>,
+    pub second_opinion: Option<Box<str>>,
     /// How much effort the ticket is worth, and why. Absent until a person
     /// or the daemon sets it; the project's default stands in meanwhile.
     /// Boxed, as every step moves the ticket around.
@@ -1389,6 +1397,26 @@ impl Ticket {
             run: self.number,
             url: build.url.clone(),
         })
+    }
+
+    /// The name of the claim that keeps other installations off the ticket's
+    /// issue or adopted pull request (`forge::claim`). `None` for the kinds
+    /// that only this installation finds: a backport, a failed build and a
+    /// discussion, and for a Jira ticket without its key. `None` too for the
+    /// review of someone else's pull request: it only posts a review, and the
+    /// claim would go when it ends, so another installation could review it
+    /// anyway; a lost claim would only make the intake queue it again.
+    pub fn claim_name(&self) -> Option<String> {
+        if self.goal() == Goal::Review {
+            return None;
+        }
+        match &self.kind {
+            Kind::GitHub | Kind::Jira | Kind::External(_) => {
+                self.issue().map(|issue| crate::forge::claim::name(&issue))
+            }
+            Kind::PullRequest => Some(crate::forge::claim::pull_request(self.number)),
+            Kind::Backport(_) | Kind::Build | Kind::Discussion => None,
+        }
     }
 
     /// The issue the ticket works on. `None` for a pull request or its backport,

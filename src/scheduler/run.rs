@@ -64,6 +64,14 @@ impl Scheduler {
         Ok(())
     }
 
+    /// Whether the ticket cannot run for now: an agent it needs is signed out,
+    /// or its account waits for a usage limit to reset.
+    pub(super) fn held_back(&self, ticket: &Ticket) -> bool {
+        let svc = self.svc();
+        let project = svc.settings.project(&ticket.repo);
+        project.is_some_and(|p| !self.can_run(p, ticket)) || self.waits_for_limit(ticket)
+    }
+
     /// Start the jobs of a batch, and tell the open web pages which of their
     /// tickets wait.
     fn start(self: &Arc<Self>, jobs: Vec<(Ticket, watch::Receiver<bool>, Seat)>) {
@@ -165,6 +173,8 @@ impl Scheduler {
                 log(&format!("{}: {e:#}", ticket.reference()));
             }
         } else {
+            // Its place in the intake's budget is free.
+            self.intake_due.store(true, Ordering::SeqCst);
             self.queue_wake(ticket.id);
         }
     }
@@ -500,9 +510,7 @@ impl Scheduler {
         {
             return false;
         }
-        let svc = self.svc();
-        let project = svc.settings.project(&ticket.repo);
-        !project.is_some_and(|p| !self.can_run(p, ticket)) && !self.waits_for_limit(ticket)
+        !self.held_back(ticket)
     }
 
     /// Whether the ticket's build output is being freed: it starts at the

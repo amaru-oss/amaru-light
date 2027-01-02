@@ -32,6 +32,7 @@ intake.skip_labels            project: intake.skipLabels
 intake.priority_labels        project: intake.priorityLabels
 intake.analyze_label          project: intake.analyzeLabel
 intake.broken_builds          project: intake.brokenBuilds
+intake.shared_claims          dropped: Runtime has no claims shared between installations yet
 agent                         project: defaultProfileId
 step_timeout                  project: stepTimeout
 idle_timeout                  project: idleTimeout
@@ -101,6 +102,7 @@ profiles                      other: profiles (#527)
 projects                      other: the project records
 gh                            other: the settings file of Runtime, with the GitHub adapter (#538)
 github_host                   other: the settings file of Runtime, with the GitHub adapter (#538)
+installation_name             dropped: Runtime has no claims shared between installations yet
 guard.command                 other: the settings file of Runtime, with the prompt guard (#530)
 guard.config                  other: the settings file of Runtime, with the prompt guard (#530)
 wanaku                        other: MCP servers (#543)

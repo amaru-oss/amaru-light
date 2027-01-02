@@ -7,6 +7,7 @@ mod attribution;
 mod backport;
 mod branch;
 mod build;
+pub(crate) mod claim;
 pub(crate) mod context;
 mod description;
 mod escalate;
@@ -62,6 +63,7 @@ use tokio::sync::Notify;
 pub use approval::{keep_last_notes, refresh_decision};
 pub use branch::delete_owed;
 pub(crate) use build::{describe as describe_build, poll as poll_build};
+pub use claim::{claims_of, installation, release_by_hand, release_claims};
 #[cfg(test)]
 pub use graph::disagreement;
 pub use graph::{
@@ -903,6 +905,9 @@ impl<'a> Job<'a> {
             return Box::pin(self.end_with(&pr)).await;
         }
         self.regain_guidance()?;
+        if !Box::pin(self.claim_first()).await? {
+            return Ok(());
+        }
         let mut at = self.ticket.state;
         while self.ticket.state.needs_slot() {
             if self.hands_back(&mut at) {
@@ -1127,10 +1132,12 @@ async fn say_why(
     Ok(())
 }
 
-/// Take the working label off what `ticket` worked on. A review never puts it
-/// on: a pull request that has it got it from someone else.
+/// Take the working label off what `ticket` worked on, when the ticket put it
+/// on (`Ticket::labels`). A label it did not put on is someone else's: a
+/// review never puts it on, and a ticket that lost the issue's claim to
+/// another installation (`intake.shared_claims`) leaves the winner's label.
 async fn drop_working_label(svc: &Services, ticket: &Ticket) {
-    if ticket.goal() != Goal::Review {
+    if ticket.labels.iter().any(|l| l == WORKING_LABEL) {
         try_unlabel(svc, ticket, WORKING_LABEL).await;
     }
 }

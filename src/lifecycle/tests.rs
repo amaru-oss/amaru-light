@@ -5194,7 +5194,7 @@ async fn a_tickets_from_item_gets_screened_context() {
     assert!(fake.prompts()[0].contains("- issue-comments.md"));
 }
 
-async fn adopt_pr_on(fake: &Fake) -> Ticket {
+pub(super) async fn adopt_pr_on(fake: &Fake) -> Ticket {
     fake.forge.add_pr(crate::forge::NewPullRequest {
         branch: "fix-bug".into(),
         base: "main".into(),
@@ -6321,7 +6321,7 @@ async fn a_stale_fork_point_in_the_base_is_dropped_and_its_give_up_cleared() {
     let worktree = second.worktree.clone().unwrap();
     let given_up = run_git(&worktree, &["rev-parse", "upstream/main"]).await;
     second.fork_point = Some(fork);
-    second.rebase_given_up_at = Some(given_up);
+    second.rebase_given_up_at = Some(given_up.into());
     fake.svc.store.save(&mut second).unwrap();
     let second = Box::pin(republish_over_a_moved_base(&fake, second)).await;
     assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
