@@ -158,8 +158,8 @@ impl Services {
 
 /// `choice`, if `agent`'s runtime takes the gateway. One that cannot gets
 /// none: in a turn with a profile it says why; one without keeps its own
-/// configuration (`None`), as before Wanaku. (Kimi Code and Grok Build take
-/// none; IBM Bob keeps it in its own settings file.)
+/// configuration (`None`), as before Wanaku. (Kimi Code takes none; IBM
+/// Bob keeps it in its own settings file.)
 fn runtime_takes(mut choice: McpChoice, agent: &Agent) -> Option<McpChoice> {
     if let Some((key, why)) = agent.mcp(&choice.set).skipped.into_iter().next() {
         if !choice.set.exclusive {
@@ -265,7 +265,7 @@ impl Job<'_> {
 
     /// Leave the turn's MCP servers out when the worktree at `cwd` already
     /// tracks a file the driver would write for them, outside Amaru's own
-    /// `.amaru/`: a repository's `.omp/mcp.json` (or, for an adopted pull
+    /// `.amaru/`: a repository's `.omp/mcp.json` or `.grok/config.toml` (or, for an adopted pull
     /// request, one its author committed). Amaru must neither overwrite that
     /// file nor let the turn reach its servers, so each is recorded as left out
     /// and the CLI gets an empty set. `Agent::run` also drops the set this way

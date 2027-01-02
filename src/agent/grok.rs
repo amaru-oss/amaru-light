@@ -9,11 +9,20 @@
 //! message. The session id comes only at the end of a turn that went well.
 //! A failed turn ends with `error` and exits with 1. Cost, turns and tokens
 //! come from `end` when the CLI reports them.
+//!
+//! A read-only turn runs in the CLI's `strict` sandbox, without a shell. See
+//! [`read_only_args`].
 
 use super::cli::{Lookup, text};
-use super::{AgentEvent, Driver, Identity, IdentitySource, Turn, TurnResult};
+use super::{
+    AgentEvent, Driver, Identity, IdentitySource, Turn, TurnResult,
+    mcp::{self, GROK_TRUST},
+    read_only::{self, Flag, ReadOnly},
+};
+use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
 use serde_json::Value;
+use std::{collections::BTreeMap, path::PathBuf};
 
 pub struct Grok;
 
@@ -37,6 +46,87 @@ fn identity(status: &Value, env: Lookup<'_>) -> Identity {
         return Identity::key(env("XAI_API_KEY").as_deref());
     }
     Identity::default()
+}
+
+/// The flags of a runtime that would give a read-only turn more rights.
+const RIGHTS: &[Flag] = &[
+    Flag::Alone("--always-approve"),
+    Flag::Alone("--yolo"),
+    Flag::Alone("--dangerously-skip-permissions"),
+    Flag::Alone("--force"),
+    Flag::Alone("-f"),
+    Flag::Alone("--trust"),
+    Flag::One("--permission-mode"),
+    Flag::One("--sandbox"),
+    Flag::One("--allow"),
+    Flag::One("--allowedTools"),
+    Flag::One("--allowed-tools"),
+    Flag::One("--tools"),
+    Flag::One("--add-dir"),
+    Flag::One("--plugin-dir"),
+    Flag::One("--agent"),
+    Flag::One("--agents"),
+    Flag::One("--cwd"),
+    Flag::Many("--worktree"),
+    Flag::Many("-w"),
+];
+
+/// The system's directories that the `strict` sandbox lets the CLI read and a
+/// review has no use for: they can hold secrets, such as a process's
+/// environment.
+const SYSTEM: [&str; 9] = [
+    "/dev", "/etc", "/private", "/proc", "/run", "/sys", "/tmp", "/var", "/Library",
+];
+
+/// What a read-only turn must not read although its sandbox lets it: the
+/// CLI's own directory, which has its credentials, and the system's.
+fn unread(turn: &ReadOnly, settings: &AgentSettings) -> Vec<PathBuf> {
+    let own = crate::setup::config_dir(settings);
+    let library = crate::setup::home(settings).map(|home| home.join("Library"));
+    let dirs = SYSTEM.iter().map(PathBuf::from).chain(own).chain(library);
+    // A rule that forbids wins over all others, so none may hold the worktree.
+    dirs.filter(|dir| !turn.worktree.starts_with(dir)).collect()
+}
+
+/// The arguments of a read-only turn, checked against grok 2.0.31. Plan mode
+/// alone does not do: it refuses every edit but its plan, so also the result.
+///
+/// - `--tools` leaves only those that read and edit files, so no shell, no
+///   subagent and no web. The tools for MCP servers always stay, but
+/// - `dontAsk` refuses what no rule allows, and the rules allow the two files
+///   of the result.
+/// - The `strict` sandbox keeps reads and writes in the worktree and a few
+///   directories of the system and the CLI, also through a link. The last rules
+///   forbid to read the latter. They hold for searches too.
+///
+/// A folder that is not trusted brings no hooks, servers, permissions or
+/// instructions of the project: see [`Driver::read_only_env`] below.
+fn read_only_args(turn: &ReadOnly, settings: &AgentSettings) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "--sandbox",
+        "strict",
+        "--permission-mode",
+        "dontAsk",
+        "--disable-web-search",
+        "--tools",
+        "read_file,grep,glob,list_dir,write,search_replace",
+    ]
+    .map(String::from)
+    .into();
+    for file in read_only::WRITES {
+        let file = turn.worktree.join(file);
+        args.extend(["--allow".into(), format!("Edit({})", file.display())]);
+    }
+    for dir in unread(turn, settings) {
+        // The first rule is for a search that starts in the directory itself.
+        for rule in [
+            format!("Read({})", dir.display()),
+            format!("Read({}/**)", dir.display()),
+        ] {
+            args.extend(["--deny".into(), rule]);
+        }
+    }
+    args
 }
 
 /// The compact JSON of a tool call's arguments, empty for none.
@@ -174,23 +264,45 @@ fn failed(message: &Value, result: &mut TurnResult) -> Vec<AgentEvent> {
 
 impl Driver for Grok {
     fn args(&self, turn: &Turn<'_>, settings: &AgentSettings) -> Vec<String> {
-        let mut args: Vec<String> = ["-p", "--output-format", "streaming-json"]
+        // In a sandbox it starts itself again, and finds nothing left of a
+        // prompt that `-p` read from stdin.
+        let prompt: &[&str] = match turn.read_only {
+            Some(_) => &["--prompt-file", "/dev/stdin"],
+            None => &["-p"],
+        };
+        let format = ["--output-format", "streaming-json"];
+        let mut args: Vec<String> = [prompt, &format]
+            .concat()
+            .into_iter()
             .map(String::from)
-            .into();
+            .collect();
         if let Some(model) = &settings.model {
             args.extend(["-m".into(), model.clone()]);
         }
         if let Some(session) = turn.session {
             args.extend(["-r".into(), session.to_owned()]);
         }
-        args.extend(settings.args.iter().cloned());
+        args.extend(read_only::own_args(turn, settings, RIGHTS));
         // After the runtime's own args, so the profile's effort wins over one
         // a runtime set in `args`. grok 2.0.31 accepts `low`, `medium`,
         // `high`, `xhigh` and `max`.
         if let Some(effort) = settings.reasoning_effort {
             args.extend(["--reasoning-effort".into(), effort.as_str().to_owned()]);
         }
+        if let Some(read_only) = turn.read_only {
+            args.extend(read_only_args(read_only, settings));
+        }
         args
+    }
+
+    fn read_only_env(&self) -> BTreeMap<String, String> {
+        // Over the turn's MCP servers, which lift the trust. They come from a
+        // file of the project, so a read-only turn goes without them.
+        BTreeMap::from([(GROK_TRUST.to_owned(), "1".to_owned())])
+    }
+
+    fn mcp(&self, set: &McpSet) -> McpArgs {
+        mcp::grok(&set.launches, set.exclusive)
     }
 
     fn parse(&self, line: &str, result: &mut TurnResult) -> Vec<AgentEvent> {
@@ -249,6 +361,106 @@ mod tests {
         settings.reasoning_effort = Some(ReasoningEffort::Max);
         let args = Grok.args(&Turn::default(), &settings);
         assert_eq!(args.last().map(String::as_str), Some("max"));
+    }
+
+    /// A read-only turn in `/w`, of a CLI whose home is `/h/grok`.
+    fn read_only_args_of(own: &[&str]) -> Vec<String> {
+        let mut settings = AgentSettings::bare(DriverKind::Grok, "grok");
+        settings.args = own.iter().map(ToString::to_string).collect();
+        settings.env.insert("GROK_HOME".into(), "/h/grok".into());
+        settings.env.insert("HOME".into(), "/h".into());
+        let read_only = ReadOnly::new("/w".as_ref(), "/g".as_ref());
+        let turn = Turn {
+            session: Some("sess-1"),
+            read_only: Some(&read_only),
+            ..Turn::default()
+        };
+        Grok.args(&turn, &settings)
+    }
+
+    #[test]
+    fn a_read_only_turn_has_no_shell_and_can_only_write_its_result() {
+        let args = read_only_args_of(&["--always-approve", "--allow", "Bash", "--no-memory"]);
+        let start = ["--prompt-file", "/dev/stdin", "--output-format"];
+        assert_eq!(args[..3], start);
+        let rest = [
+            "-r",
+            "sess-1",
+            "--no-memory",
+            "--sandbox",
+            "strict",
+            "--permission-mode",
+            "dontAsk",
+            "--disable-web-search",
+            "--tools",
+            "read_file,grep,glob,list_dir,write,search_replace",
+            "--allow",
+            "Edit(/w/.amaru/review.md)",
+            "--allow",
+            "Edit(/w/.amaru/result.json)",
+        ];
+        assert_eq!(args[4..4 + rest.len()], rest);
+        for dir in ["/h/grok", "/proc", "/h/Library"] {
+            let (itself, within) = (format!("Read({dir})"), format!("Read({dir}/**)"));
+            let rules = ["--deny", &itself, "--deny", &within];
+            assert!(args.windows(4).any(|four| four == rules), "{dir}: {args:?}");
+        }
+    }
+
+    #[test]
+    fn a_read_only_turn_can_read_a_worktree_in_a_directory_of_the_system() {
+        let settings = AgentSettings::bare(DriverKind::Grok, "grok");
+        let turn = ReadOnly {
+            worktree: "/var/lib/amaru/w".into(),
+            git_dir: "/g".into(),
+        };
+        let unread = unread(&turn, &settings);
+        assert!(!unread.contains(&"/var".into()), "{unread:?}");
+        assert!(unread.contains(&"/proc".into()), "{unread:?}");
+    }
+
+    /// A profile's one server, `docs-mcp`.
+    fn docs_server() -> McpSet {
+        use crate::mcp::{McpLaunch, McpServerSpec};
+        McpSet {
+            launches: vec![McpLaunch {
+                key: "docs".into(),
+                spec: McpServerSpec {
+                    command: "docs-mcp".into(),
+                    ..McpServerSpec::default()
+                },
+            }],
+            exclusive: true,
+            gateway: false,
+        }
+    }
+
+    /// The servers come from a file of the project, next to its hooks.
+    #[tokio::test]
+    async fn only_a_turn_with_all_rights_trusts_the_folder_for_its_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        crate::process::capture("git", &["init", "-q"], root, Duration::from_secs(10))
+            .await
+            .unwrap();
+        let (set, read_only) = (docs_server(), ReadOnly::new(root, root));
+        for (read_only, trust) in [(None, "0"), (Some(&read_only), "1")] {
+            let turn = Turn {
+                prompt: "do it",
+                mcp: Some(&set),
+                read_only,
+                ..Turn::default()
+            };
+            let script = "cp .grok/config.toml seen.toml; echo $GROK_FOLDER_TRUST > trust";
+            run_turn(root, script, &turn).await;
+            let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+            assert_eq!(read("trust").trim(), trust);
+            assert!(read("seen.toml").contains("docs-mcp"));
+            assert!(
+                !root.join(mcp::GROK_FILE).exists(),
+                "it goes after the turn"
+            );
+        }
     }
 
     /// Recorded from grok 2.0.31 `--output-format streaming-json`, with a line
@@ -372,17 +584,21 @@ hi
 
     /// A turn of a CLI that runs `script`.
     async fn run(dir: &Path, script: &str) -> TurnResult {
-        let file = dir.join("fake-grok");
-        std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let settings = AgentSettings::bare(DriverKind::Grok, &file.display().to_string());
         let turn = Turn {
             prompt: "do it",
             ..Turn::default()
         };
+        run_turn(dir, script, &turn).await
+    }
+
+    async fn run_turn(dir: &Path, script: &str, turn: &Turn<'_>) -> TurnResult {
+        let file = dir.join("fake-grok");
+        std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = AgentSettings::bare(DriverKind::Grok, &file.display().to_string());
         let place = Workplace::new(dir, Duration::from_secs(20));
         Agent::new(settings)
-            .run(&turn, place, &mut |_| {})
+            .run(turn, place, &mut |_| {})
             .await
             .unwrap()
     }

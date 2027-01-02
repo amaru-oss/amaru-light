@@ -319,9 +319,14 @@ impl Agent {
             "the repository tracks {}; leaving the turn's MCP servers out",
             tracked.join(", ")
         ));
-        let empty = McpSet::default();
+        // Still exclusive, if it was: the servers of the user's own
+        // configuration do not take their place.
+        let empty = turn.mcp.map(|set| McpSet {
+            launches: Vec::new(),
+            ..*set
+        });
         let turn = Turn {
-            mcp: Some(&empty),
+            mcp: empty.as_ref(),
             ..*turn
         };
         Ok(self.spec(&turn, place))
@@ -522,13 +527,16 @@ fn with_servers(old: Option<&str>, servers: &serde_json::Value) -> Result<String
 
 /// Remove them after the turn. A file left behind holds no secret value (only
 /// references) and sits where Git ignores it (Claude Code's under `.amaru/`,
-/// omp's `.omp/mcp.json` kept out by `worktree::exclude`), so a failure only
+/// omp's `.omp/mcp.json` and Grok Build's `.grok/config.toml` kept out by
+/// `worktree::exclude_amaru`), so a failure only
 /// goes to the log. A file the repository tracks is never in this list
 /// (`guarded_spec` drops the turn's servers, so `put_files` writes it none), so
 /// it is not removed. A file left behind by an interrupted
 /// turn cannot steer a later one: Claude Code reads `.amaru/mcp.json` only when
 /// `--mcp-config` names it, and omp's every turn passes `--only-mcp`, which
-/// names a server no leftover `.omp/mcp.json` holds (`mcp::omp`).
+/// names a server no leftover `.omp/mcp.json` holds (`mcp::omp`). Grok Build
+/// reads its file only in a turn that lifts the folder trust, which writes the
+/// file anew (`mcp::grok`).
 async fn remove_files(cwd: &Path, files: &[(String, String)]) {
     for (path, _) in files {
         let path = cwd.join(path);
@@ -811,13 +819,13 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
     }
 
-    /// An omp CLI scripted to record its arguments.
-    fn scripted_omp(dir: &Path, text: &str) -> Agent {
+    /// A CLI of `driver` that runs the shell script `text`.
+    fn scripted_cli(dir: &Path, driver: &str, text: &str) -> Agent {
         use std::os::unix::fs::PermissionsExt;
-        let script = dir.join("fake-omp");
+        let script = dir.join("fake-cli");
         std::fs::write(&script, format!("#!/bin/sh\n{text}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let yaml = format!("driver: omp\ncommand: {}\n", script.display());
+        let yaml = format!("driver: {driver}\ncommand: {}\n", script.display());
         Agent::new(serde_yaml::from_str(&yaml).unwrap())
     }
 
@@ -866,7 +874,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         repo_tracking_omp(root).await;
-        let agent = scripted_omp(root, r#"echo "$@" > args.txt"#);
+        let agent = scripted_cli(root, "omp", r#"echo "$@" > args.txt"#);
         let set = fetch_set();
         let turn = Turn {
             prompt: "x",
@@ -883,5 +891,36 @@ mod tests {
             std::fs::read_to_string(root.join(".omp/mcp.json")).unwrap(),
             FETCH_FILE
         );
+    }
+
+    /// Without the profile's servers, a Grok Build turn does not get those of
+    /// the repository's file, nor those the user gave other CLIs.
+    #[tokio::test]
+    async fn run_leaves_a_tracked_grok_file_out_and_stays_exclusive() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join(mcp::GROK_FILE);
+        git(root, &["init", "--quiet"]).await;
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "# its own\n").unwrap();
+        git(root, &["add", mcp::GROK_FILE]).await;
+        let agent = scripted_cli(root, "grok", "env > env.txt");
+        let set = crate::mcp::McpSet {
+            exclusive: true,
+            ..fetch_set()
+        };
+        let turn = Turn {
+            prompt: "x",
+            mcp: Some(&set),
+            ..Turn::default()
+        };
+        let place = Workplace::new(root, Duration::from_secs(10));
+        agent.run(&turn, place, &mut |_| {}).await.unwrap();
+        let env = std::fs::read_to_string(root.join("env.txt")).unwrap();
+        for off in ["GROK_CLAUDE_MCPS_ENABLED=0", "GROK_CURSOR_MCPS_ENABLED=0"] {
+            assert!(env.lines().any(|l| l == off), "{off}: {env}");
+        }
+        assert!(!env.contains("GROK_FOLDER_TRUST=0"), "{env}");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "# its own\n");
     }
 }

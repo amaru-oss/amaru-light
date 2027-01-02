@@ -58,7 +58,9 @@ impl Driver {
             // Claude Code has a `-p` too, but not `--stdin` after it, and not
             // Grok's `streaming-json`.
             Some("-p") if args.get(1).is_some_and(|a| a == "--stdin") => Self::Kimi,
-            Some("-p") if args.iter().any(|a| a == "streaming-json") => Self::Grok,
+            Some("-p" | "--prompt-file") if args.iter().any(|a| a == "streaming-json") => {
+                Self::Grok
+            }
             Some("whoami") => Self::Grok,
             _ => Self::Claude,
         }
@@ -298,8 +300,12 @@ fn read_prompt() -> Result<String> {
 
 /// The MCP servers the daemon gave the turn, by name, as the CLI reads
 /// them: Claude Code's `--mcp-config` file, OpenCode's inline config,
-/// IBM Bob's user-wide settings; `null` when there is none.
+/// IBM Bob's user-wide settings, Grok Build's project file; `null` when there
+/// is none.
 fn mcp_servers(driver: Driver, args: &[String]) -> Value {
+    if driver == Driver::Grok {
+        return grok_servers();
+    }
     let config = match driver {
         Driver::Claude => std::fs::read_to_string(".amaru/mcp.json").ok(),
         Driver::Omp => std::fs::read_to_string(".omp/mcp.json").ok(),
@@ -320,6 +326,33 @@ fn mcp_servers(driver: Driver, args: &[String]) -> Value {
         Driver::Omp => only_named(&config["mcpServers"], args),
         _ => config["mcpServers"].clone(),
     }
+}
+
+/// The servers Grok Build reaches: those the user gave Claude Code, unless that
+/// is switched off, and those of its project file, each as the TOML of its line.
+/// Like the real one, it reads the project's only in a folder it trusts.
+fn grok_servers() -> Value {
+    let is_off = |name: &str| std::env::var(name).as_deref() == Ok("0");
+    let mut servers = serde_json::Map::new();
+    if !is_off("GROK_CLAUDE_MCPS_ENABLED")
+        && let Ok(home) = std::env::var("HOME")
+        && let Ok(file) = std::fs::read_to_string(format!("{home}/.claude.json"))
+        && let Ok(config) = serde_json::from_str::<Value>(&file)
+    {
+        servers.extend(
+            config["mcpServers"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+    }
+    if is_off("GROK_FOLDER_TRUST")
+        && let Ok(file) = std::fs::read_to_string(".grok/config.toml")
+    {
+        let lines = file.lines().filter_map(|l| l.split_once(" = "));
+        servers.extend(lines.map(|(key, table)| (key.trim_matches('"').to_owned(), json!(table))));
+    }
+    servers.into()
 }
 
 /// The servers `--only-mcp` leaves, as omp applies it: it drops empty names, and

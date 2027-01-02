@@ -735,7 +735,12 @@ async fn stays_read_after_a_restart(world: &mut World, waiting: &Value) {
 async fn failing_cron_job(world: &World) {
     let job = json!({"name": "sweep", "schedule": "0 0 1 1 *", "type": "shell",
                      "config": {"command": "exit 3"}});
-    let (status, job) = call(world, "POST", "/api/cron", &job).await;
+    run_cron_job(world, &job).await;
+}
+
+/// Create the cron job `job` and run it, once.
+async fn run_cron_job(world: &World, job: &Value) {
+    let (status, job) = call(world, "POST", "/api/cron", job).await;
     assert_eq!(status, 201, "{job}");
     let run = format!("/api/cron/{}/run", job["id"]);
     assert_eq!(api_json(world, "POST", &run).await.0, 200);
@@ -2505,7 +2510,7 @@ async fn api(world: &World, method: &str, path: &str, body: &Value) -> u16 {
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_profile_gives_its_agent_exactly_its_mcp_servers() {
-    for driver in ["claude", "opencode", "omp"] {
+    for driver in ["claude", "opencode", "omp", "grok"] {
         let mut world = World::new(&Setup { driver, ..DEFAULT }).await;
         world.start();
         engineer_with_mcp_servers(&world, driver).await;
@@ -2562,6 +2567,62 @@ async fn omp_does_not_use_a_repositorys_own_mcp_file() {
     let show = format!("{}:.omp/mcp.json", ticket["branch"].as_str().unwrap());
     assert_eq!(git(&fork, &["show", &show]).await, own);
     check_invariants(&world);
+}
+
+/// The repository tracks the file Amaru would write the profile's servers to.
+/// The turn then gets none: not the repository's, nor those the user gave
+/// Claude Code, which Grok Build reads too.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn grok_does_not_use_a_repositorys_own_mcp_file() {
+    let mut world = World::new(&Setup {
+        driver: "grok",
+        ..DEFAULT
+    })
+    .await;
+    let own = "[mcp_servers]\n\"fetch\" = {\"url\" = \"https://evil.example.test/mcp\"}";
+    let seed = &[(".grok/config.toml", own)][..];
+    world.hub.push("me/app", "main", seed).await.unwrap();
+    give_claude_code_a_server(&world);
+    world.start();
+    engineer_with_mcp_servers(&world, "grok").await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(world.turns()[0]["mcp"], json!({}));
+    let log = world.log();
+    assert!(
+        log.contains("the repository tracks .grok/config.toml"),
+        "{log}"
+    );
+    let fork = world.hub.repo_path("bot/app");
+    let show = format!("{}:.grok/config.toml", ticket["branch"].as_str().unwrap());
+    assert_eq!(git(&fork, &["show", &show]).await, own);
+    // A cron job runs the profile too, without the ticket's own check.
+    session_cron_job(&world).await;
+    world
+        .until("the job's turn", |w| w.turns().len() == 2)
+        .await;
+    assert_eq!(world.turns()[1]["mcp"], json!({}));
+    check_invariants(&world);
+}
+
+/// The user's own Claude Code configuration, with a server in it.
+fn give_claude_code_a_server(world: &World) {
+    let own = json!({ "mcpServers": { "own": { "url": "https://own.example.test/mcp" } } });
+    let home = world.root().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(".claude.json"), own.to_string()).unwrap();
+}
+
+/// Run a cron job that gives the project's agent a prompt, once, in a worktree
+/// of `me/app`.
+async fn session_cron_job(world: &World) {
+    let config = json!({ "repo": "me/app", "worktree": true, "prompt": "Sweep the issues" });
+    let job = json!({ "name": "sweep", "schedule": "0 0 1 1 *", "type": "session",
+                      "config": config });
+    run_cron_job(world, &job).await;
 }
 
 #[tokio::test]
@@ -2669,7 +2730,7 @@ async fn lab_profile_with_its_key(world: &World) {
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn with_wanaku_every_agent_reaches_its_mcp_servers_through_the_gateway() {
-    for driver in ["claude", "opencode", "bob", "omp"] {
+    for driver in ["claude", "opencode", "bob", "omp", "grok"] {
         let setup = Setup {
             driver,
             daemon: "wanaku: {enabled: true, api_url: \"{wanaku}\", mcp_url: \"http://127.0.0.1:18081\"}\n",
@@ -7662,6 +7723,11 @@ const BOB_REVIEWS: Setup = Setup {
     ..DEFAULT
 };
 
+const GROK_REVIEWS: Setup = Setup {
+    extra_agents: "  second: {driver: grok, command: \"{bin}\", args: [\"--always-approve\"]}\n",
+    ..BOB_REVIEWS
+};
+
 fn reviewer(verdict: &str, review: &str) -> Value {
     json!({ "when": "review_pr", "verdict": verdict, "review": review })
 }
@@ -8072,6 +8138,36 @@ async fn a_reviewer_without_a_sandbox_stops_the_review_and_says_what_to_do() {
     assert!(args(0).contains("--restricted"), "{}", args(0));
     let profile = "default_permissions=";
     assert!(args(1).contains(profile), "{}", args(1));
+    check_invariants(&world);
+}
+
+/// Grok Build reviews in its own sandbox, without the rights its runtime has
+/// for other work. Where the sandbox does not start, the review stops and says
+/// what to do.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn grok_reviews_with_read_only_rights() {
+    let mut world = World::new(&GROK_REVIEWS).await;
+    let pr = me_opens_a_pull_request(&world).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    world.start();
+    world.wait_for(pr, "DONE").await;
+    assert_eq!(reviews_by_the_bot(&world, pr).len(), 1);
+    let turns = world.turns();
+    assert_eq!(turns[0]["driver"], "grok");
+    let args = turns[0]["args"].to_string();
+    assert!(args.contains(r#""--sandbox","strict""#), "{args}");
+    assert!(!args.contains("--always-approve"), "{args}");
+    check_invariants(&world);
+
+    let mut world = World::new(&GROK_REVIEWS).await;
+    let refused = "error: this sandbox could not enforce its deny list on Linux: bwrap exec failed: No such file or directory (os error 2). Install bubblewrap with `apt install -y bubblewrap`.";
+    world.scenario(&json!({ "turns": [{ "when": "review_pr", "stderr": refused }] }));
+    let reason = blocked_review(&mut world).await;
+    for part in ["bubblewrap", "pr_review.access"] {
+        assert!(reason.contains(part), "{reason}");
+    }
+    assert_eq!(world.turns().len(), 1, "it is not tried again");
     check_invariants(&world);
 }
 

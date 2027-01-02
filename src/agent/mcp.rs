@@ -2,15 +2,17 @@
 //!
 //! Values keep their `${NAME}` references wherever the CLI can fill them
 //! in from its environment, which already holds the secrets: Claude Code
-//! reads `${NAME}`, OpenCode `{env:NAME}`, IBM Bob `${env:NAME}`, and Codex takes the names of
-//! the variables. A value the CLI cannot take that way is filled in here
-//! and passed as an environment variable of the CLI, never as an argument.
+//! reads `${NAME}`, Grok Build `$${NAME}` (see [`grok_server`]), OpenCode
+//! `{env:NAME}`, IBM Bob `${env:NAME}`, and Codex takes the names of the
+//! variables. A value the CLI cannot take that way is filled in here and
+//! passed as an environment variable of the CLI, never as an argument.
 
 use crate::{
     mcp::{self, McpArgs, McpLaunch, McpServerSpec, McpSet, McpTransport, Part},
     process,
 };
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 /// Where Claude Code's configuration goes, under the worktree; `.amaru/`
 /// is kept out of Git.
@@ -296,7 +298,7 @@ fn no_server_name() -> String {
 /// merges over its own configuration.
 pub fn opencode(servers: &[McpLaunch]) -> McpArgs {
     let wrap = |n: &str| format!("{{env:{n}}}");
-    let map = |m: &std::collections::BTreeMap<String, String>| {
+    let map = |m: &BTreeMap<String, String>| {
         m.iter()
             .map(|(k, v)| (k.clone(), Value::String(mcp::rewrite(v, &wrap))))
             .collect::<Map<_, _>>()
@@ -368,7 +370,7 @@ type Lookup = dyn Fn(&str) -> Option<String>;
 
 fn codex_server(
     spec: &McpServerSpec,
-    env: &mut std::collections::BTreeMap<String, String>,
+    env: &mut BTreeMap<String, String>,
     lookup: &Lookup,
 ) -> Result<String, String> {
     match spec.transport {
@@ -379,7 +381,7 @@ fn codex_server(
 
 fn codex_stdio(
     spec: &McpServerSpec,
-    env: &mut std::collections::BTreeMap<String, String>,
+    env: &mut BTreeMap<String, String>,
     lookup: &Lookup,
 ) -> Result<String, String> {
     let command = plain(&spec.command).ok_or("Codex cannot take a secret in the command")?;
@@ -446,7 +448,76 @@ fn codex_http(spec: &McpServerSpec) -> Result<String, String> {
     Ok(toml_table(table.into_iter()))
 }
 
-/// Runtimes that take no servers from Amaru: each is skipped, with why.
+/// Where Grok Build reads a turn's MCP servers, under the worktree. As with
+/// [`OMP_FILE`], the worktree keeps it out of Git (`worktree::exclude_amaru`)
+/// and the turn removes it afterwards.
+pub const GROK_FILE: &str = ".grok/config.toml";
+
+/// The variable that turns Grok Build's folder trust on or off for one run.
+pub(super) const GROK_TRUST: &str = "GROK_FOLDER_TRUST";
+
+/// Grok Build: a project `config.toml` that holds every server. No flag takes
+/// servers, and the configuration in its home is shared by the turns of an
+/// account.
+///
+/// It reads a project's servers only in a trusted folder. The variable lifts
+/// that for this turn alone: `--trust` would be remembered, for every worktree
+/// of the repository, also those of read-only reviews. In such a turn the
+/// project's own hooks, instructions and `.mcp.json` count too, as they do for
+/// other CLIs.
+///
+/// With `exclusive`, the servers that the user gave Claude Code and Cursor are
+/// left out. Those in its own home and in the project's `.mcp.json` stay: it
+/// has no switch for them (grok 2.0.31).
+pub fn grok(servers: &[McpLaunch], exclusive: bool) -> McpArgs {
+    let mut out = McpArgs::default();
+    if exclusive {
+        for name in ["GROK_CLAUDE_MCPS_ENABLED", "GROK_CURSOR_MCPS_ENABLED"] {
+            out.env.insert(name.to_owned(), "0".to_owned());
+        }
+    }
+    if servers.is_empty() {
+        return out;
+    }
+    let mut file = String::from("[mcp_servers]\n");
+    for s in servers {
+        file.push_str(&format!("{} = {}\n", toml(&s.key), grok_server(&s.spec)));
+    }
+    out.files.push((GROK_FILE.to_owned(), file));
+    out.env.insert(GROK_TRUST.to_owned(), "0".to_owned());
+    out
+}
+
+/// A server as Grok Build reads it. It fills in `${NAME}` and `$NAME` from its
+/// environment, and makes `$$` a dollar, twice over (grok 2.0.31). So a dollar
+/// of the text is written as four, and a secret is left to the second time: the
+/// first would fill in what looks like a variable in the secret's own value.
+fn grok_server(spec: &McpServerSpec) -> String {
+    let value = |text: &str| {
+        let parts = mcp::parts(text).unwrap_or_else(|_| vec![Part::Text(text)]);
+        let parts = parts.into_iter().map(|part| match part {
+            Part::Text(t) => t.replace('$', "$$$$"),
+            Part::Secret(name) => format!("$${{{name}}}"),
+        });
+        toml(&parts.collect::<String>())
+    };
+    let table = |map: &BTreeMap<String, String>| {
+        toml_table(map.iter().map(|(k, v)| (k.as_str(), value(v))))
+    };
+    let fields = match spec.transport {
+        McpTransport::Stdio => {
+            let args: Vec<String> = spec.args.iter().map(|a| value(a)).collect();
+            vec![
+                ("command", value(&spec.command)),
+                ("args", format!("[{}]", args.join(", "))),
+                ("env", table(&spec.env)),
+            ]
+        }
+        McpTransport::Http => vec![("url", value(&spec.url)), ("headers", table(&spec.headers))],
+    };
+    toml_table(fields.into_iter())
+}
+
 /// IBM Bob's user-wide MCP settings, under its home. Bob takes MCP
 /// servers from no flag or variable, only from this file and the
 /// workspace's `.bob/mcp.json`, which may belong to the project.
@@ -481,6 +552,7 @@ pub fn bob(set: &McpSet) -> McpArgs {
     }
 }
 
+/// Runtimes that take no servers from Amaru: each is skipped, with why.
 pub fn unsupported(servers: &[McpLaunch], why: &str) -> McpArgs {
     McpArgs {
         skipped: servers
