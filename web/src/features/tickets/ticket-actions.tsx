@@ -201,8 +201,10 @@ function PromoteButton({
             review.
           </p>
           <p>
-            Nothing is public until you approve the drafts on this page. Rejecting them, with a
-            comment, sends the work back to the fork.
+            {ticket.kind.startsWith('fork:')
+              ? 'Nothing opens upstream until you approve the drafts on this page.'
+              : 'The upstream pull request opens only once you approve the drafts on this page: until then, the upstream issue only links to the work on the fork.'}{' '}
+            Rejecting them, with a comment, sends the work back to the fork.
           </p>
         </div>
       }
