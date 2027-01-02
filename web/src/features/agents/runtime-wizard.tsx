@@ -226,20 +226,24 @@ function InstallStep({ name }: { name: string }) {
         </Callout>
       ) : null}
       {runtime.install_command && !result?.view.running ? (
-        <Button
-          variant="primary"
-          className="self-start"
-          disabled={install.isPending}
-          onClick={() =>
-            install.mutate('', {
-              onError: (e) => toast.error('Could not start the install', errorText(e)),
-            })
-          }
-        >
-          <Download />
-          {result ? 'Try again' : 'Install'}
-          <code className="text-code opacity-80">{runtime.install_command}</code>
-        </Button>
+        <div className="flex flex-col gap-1.5">
+          <Button
+            variant="primary"
+            className="self-start"
+            disabled={install.isPending}
+            onClick={() =>
+              install.mutate('', {
+                onError: (e) => toast.error('Could not start the install', errorText(e)),
+              })
+            }
+          >
+            <Download />
+            {result ? 'Try again' : 'Install'}
+          </Button>
+          <p className="text-caption break-words text-muted-foreground">
+            Runs <code className="text-code">{runtime.install_command}</code>
+          </p>
+        </div>
       ) : null}
       {!runtime.install_command ? (
         <p className="text-body-sm text-muted-foreground">

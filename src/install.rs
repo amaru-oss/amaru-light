@@ -184,7 +184,7 @@ pub fn diagnose(agent: &AgentSettings, view: &LoginView) -> Option<Diagnosis> {
 fn classify(agent: &AgentSettings, log: &str, exit: &str) -> Diagnosis {
     let has = |words: &[&str]| words.iter().any(|w| log.contains(w));
     if has(&["eacces", "eperm", "permission denied"]) {
-        return denied(agent);
+        return denied(agent, log);
     }
     if has(&[
         "enotfound",
@@ -203,7 +203,7 @@ fn classify(agent: &AgentSettings, log: &str, exit: &str) -> Diagnosis {
     }
     // What a shell exits with when it does not find a command.
     if agent.driver.cli().installer == Installer::Bun && exit.ends_with(" 127") {
-        return no_bun();
+        return no_bun(agent, log);
     }
     Diagnosis {
         kind: "failed",
@@ -212,8 +212,25 @@ fn classify(agent: &AgentSettings, log: &str, exit: &str) -> Diagnosis {
     }
 }
 
-/// Neither bun nor the npm to get it with.
-fn no_bun() -> Diagnosis {
+/// The shell found no bun: npm put it where the daemon does not look, or there
+/// is no npm to get it with.
+fn no_bun(agent: &AgentSettings, log: &str) -> Diagnosis {
+    if ["bun: not found", "bun: command not found"]
+        .iter()
+        .any(|words| log.contains(words))
+    {
+        let bin = npm::prefix(|name| variable(agent, name)).map_or_else(
+            || "the bin directory of npm's prefix".to_owned(),
+            |prefix| prefix.join("bin").display().to_string(),
+        );
+        return Diagnosis {
+            kind: "not_on_path",
+            summary: "npm installed bun, but bun is not on the PATH the daemon uses.".to_owned(),
+            hint: format!(
+                "Add {bin} to the PATH of the daemon, then install again. The CLI needs bun to run, too."
+            ),
+        };
+    }
     Diagnosis {
         kind: "bun_missing",
         summary: "the installer needs bun, and could not get it with npm.".to_owned(),
@@ -222,12 +239,21 @@ fn no_bun() -> Diagnosis {
 }
 
 /// The installer could not write: an installation problem, never a sign-in one.
-fn denied(agent: &AgentSettings) -> Diagnosis {
-    let prefix = install_prefix(agent).map_or_else(
+fn denied(agent: &AgentSettings, log: &str) -> Diagnosis {
+    // npm gets bun for a CLI that bun installs, so the error can be npm's.
+    let (prefix, var) = if log.contains("npm err") {
+        (
+            npm::prefix(|name| variable(agent, name)),
+            Some(npm::PREFIX_VARIABLE),
+        )
+    } else {
+        (install_prefix(agent), prefix_var(agent))
+    };
+    let prefix = prefix.map_or_else(
         || "the prefix that is set".to_owned(),
         |p| p.display().to_string(),
     );
-    let hint = match prefix_var(agent) {
+    let hint = match var {
         Some(var) => format!(
             "Let the user that runs the daemon write to {prefix}, or set {var} in the runtime's env to a directory it owns, then install again."
         ),
@@ -353,9 +379,13 @@ mod tests {
         assert_eq!(install[..2], ["bash", "-c"]);
         assert!(install[2].contains("https://x.ai/cli/unified/install.sh"));
         assert_eq!(install_prefix(&a), None);
-        assert!(!denied(&a).hint.contains("set  in"));
-        assert!(denied(&a).hint.contains("directory the log above names"));
-        assert!(!denied(&a).hint.contains("prefix that is set"));
+        assert!(!denied(&a, "").hint.contains("set  in"));
+        assert!(
+            denied(&a, "")
+                .hint
+                .contains("directory the log above names")
+        );
+        assert!(!denied(&a, "").hint.contains("prefix that is set"));
         let offline = view("curl: (6) Could not resolve host: x.ai", "failed");
         assert_eq!(diagnose(&a, &offline).unwrap().kind, "network");
     }
@@ -423,7 +453,13 @@ mod tests {
         let missing = diagnose(&a, &missing).unwrap();
         assert_eq!(missing.kind, "bun_missing");
         assert!(missing.hint.contains("https://bun.sh"));
-        assert!(denied(&a).hint.contains("BUN_INSTALL"));
+        let hidden = view("sh: 1: bun: not found", "failed with exit code 127");
+        let hidden = diagnose(&a, &hidden).unwrap();
+        assert_eq!(hidden.kind, "not_on_path");
+        assert!(hidden.hint.contains(".local/bin"));
+        assert!(denied(&a, "").hint.contains("BUN_INSTALL"));
+        let of_npm = denied(&a, "npm error code eacces").hint;
+        assert!(of_npm.contains("NPM_CONFIG_PREFIX") && of_npm.contains(".local"));
     }
 
     /// bun itself goes where npm puts the other CLIs.

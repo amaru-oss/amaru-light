@@ -95,11 +95,23 @@ async fn runtime(State(web): State<Web>, Path(name): Path<String>) -> ApiResult<
     Ok(Json(describe(&web, &name, a).await))
 }
 
+/// A command line as a shell takes it: a word with spaces or signs is quoted.
+fn shell_line(words: &[String]) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c);
+    let quoted = |word: &String| {
+        if !word.is_empty() && word.chars().all(plain) {
+            return word.clone();
+        }
+        format!("'{}'", word.replace('\'', r"'\''"))
+    };
+    words.iter().map(quoted).collect::<Vec<_>>().join(" ")
+}
+
 /// What the page shows of one runtime.
 async fn describe(web: &Web, name: &str, a: &AgentSettings) -> Value {
     let install = web.installs.get(name);
     let diagnosis = install.as_ref().and_then(|v| install::diagnose(a, v));
-    let line = |cmd: Vec<String>| (!cmd.is_empty()).then(|| cmd.join(" "));
+    let line = |cmd: Vec<String>| (!cmd.is_empty()).then(|| shell_line(&cmd));
     json!({
         "name": name,
         "driver": a.driver,
