@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(with(|c| c.reasoning_effort), ["claude", "codex", "grok"]);
         assert_eq!(with(|c| c.endpoint), ["opencode"]);
         let read_only = with(|c| c.read_only.is_some());
-        assert_eq!(read_only, ["claude", "codex", "opencode"]);
+        assert_eq!(read_only, ["claude", "codex", "opencode", "grok"]);
         assert_eq!(with(|c| !c.cloud.is_empty()), ["claude"]);
     }
 }

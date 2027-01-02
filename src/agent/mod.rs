@@ -522,13 +522,16 @@ fn with_servers(old: Option<&str>, servers: &serde_json::Value) -> Result<String
 
 /// Remove them after the turn. A file left behind holds no secret value (only
 /// references) and sits where Git ignores it (Claude Code's under `.amaru/`,
-/// omp's `.omp/mcp.json` kept out by `worktree::exclude`), so a failure only
+/// omp's `.omp/mcp.json` and Grok Build's `.grok/config.toml` kept out by
+/// `worktree::exclude_amaru`), so a failure only
 /// goes to the log. A file the repository tracks is never in this list
 /// (`guarded_spec` drops the turn's servers, so `put_files` writes it none), so
 /// it is not removed. A file left behind by an interrupted
 /// turn cannot steer a later one: Claude Code reads `.amaru/mcp.json` only when
 /// `--mcp-config` names it, and omp's every turn passes `--only-mcp`, which
-/// names a server no leftover `.omp/mcp.json` holds (`mcp::omp`).
+/// names a server no leftover `.omp/mcp.json` holds (`mcp::omp`). Grok Build
+/// reads its file only in a turn that lifts the folder trust, which writes the
+/// file anew (`mcp::grok`).
 async fn remove_files(cwd: &Path, files: &[(String, String)]) {
     for (path, _) in files {
         let path = cwd.join(path);

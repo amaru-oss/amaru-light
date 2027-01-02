@@ -34,13 +34,13 @@ a team.
 Agents get tools through MCP servers: add one from the built-in catalog or
 paste an install line from [mcpcatalog.dev](https://mcpcatalog.dev/), link it
 to a role, and every profile of the role gets it on Claude Code, Codex,
-OpenCode and oh-my-pi. Credentials stay in secrets, out of prompts and logs.
+OpenCode, oh-my-pi and Grok Build. Credentials stay in secrets, out of prompts and logs.
 In the container, agents reach their HTTP MCP servers through a bundled
 [Wanaku](https://github.com/wanaku-ai/wanaku) gateway, which records every
 call in an audit log; `AMARU_WANAKU=0` turns it off. While it is on, every
 agent gets every enabled HTTP server, whatever its role links: the links
-narrow a turn's servers only with Wanaku off. Kimi Code and Grok Build get no
-MCP servers from Amaru yet.
+narrow a turn's servers only with Wanaku off. Kimi Code gets no MCP
+servers from Amaru yet.
 
 ```text
 claim → QUEUED → PREPARING → IMPLEMENTING → CHECKING → SELF_REVIEW → PUBLISHING

@@ -65,6 +65,16 @@ async fn branches(remote: &Path) -> String {
     run(remote, &["branch", "--list", "amaru/*"]).await
 }
 
+/// The files that must stay out of every commit. The MCP files of omp and Grok
+/// Build sit in the worktree, not under `.amaru/`.
+fn write_amarus_own_files(worktree: &Path) {
+    for file in [".amaru/result.json", ".omp/mcp.json", ".grok/config.toml"] {
+        let file = worktree.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "{}").unwrap();
+    }
+}
+
 #[tokio::test]
 async fn commits_leftovers_and_pushes_to_the_fork() {
     let Fixture { dir, ws, target } = fixture().await;
@@ -74,17 +84,16 @@ async fn commits_leftovers_and_pushes_to_the_fork() {
         .unwrap();
     assert_eq!(ws.ahead(&wt, "upstream/main").await.unwrap(), 0);
     std::fs::write(wt.join("fix.txt"), "fixed\n").unwrap();
-    std::fs::create_dir_all(wt.join(".amaru")).unwrap();
-    std::fs::write(wt.join(".amaru/result.json"), "{}").unwrap();
-    // omp's MCP file sits in the worktree, not under .amaru/; it stays out.
-    std::fs::create_dir_all(wt.join(".omp")).unwrap();
-    std::fs::write(wt.join(".omp/mcp.json"), "{}").unwrap();
+    write_amarus_own_files(&wt);
     assert!(commit_everything(&ws, &wt, "fix").await);
     assert!(!commit_everything(&ws, &wt, "again").await);
     assert_eq!(ws.ahead(&wt, "upstream/main").await.unwrap(), 1);
     let (log, stat) = ws.summary(&wt, "upstream/main").await.unwrap();
     assert_eq!(log.trim(), "- fix");
-    assert!(stat.contains("fix.txt") && !stat.contains(".amaru") && !stat.contains(".omp"));
+    assert!(
+        stat.contains("fix.txt") && stat.contains("1 file changed"),
+        "{stat}"
+    );
     ws.push(&wt, &target, "amaru/1-fix").await.unwrap();
     let remotes = dir.path().join("remotes");
     assert!(

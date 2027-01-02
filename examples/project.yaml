@@ -81,9 +81,10 @@ pr_review:
   max_rounds: 1            # a number or unlimited: each push after a review starts the next round; asking the bot to review again always does
   verdict: false           # true: may approve or request changes instead of only commenting
   # What the reviewers may do. read_only: read the pull request and write only their
-  # review, with no network but the model's. Claude Code, Codex and OpenCode can; IBM
-  # Bob, oh-my-pi, Kimi Code and Grok Build cannot, and Codex needs a container that lets it start its sandbox (the review
-  # says which option when it does not). The MCP servers of a profile, and what Claude
+  # review, with no network but the model's. Claude Code, Codex, OpenCode and
+  # Grok Build can; IBM Bob, oh-my-pi and Kimi Code cannot. Codex and Grok Build need a
+  # container that lets them start their sandbox (the review says which option when it does
+  # not). The MCP servers of a profile, except on OpenCode and Grok Build, and what Claude
   # Code gets with --settings, still count. full: all their runtime allows.
   access: read_only        # read_only | full
   # What the review ends with, under a line, by the verdict it goes out with.

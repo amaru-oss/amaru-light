@@ -378,9 +378,16 @@ pub const GROK: Cli = Cli {
     },
     reasoning_effort: true,
     endpoint: false,
-    // Plan mode, tool allowlists and the sandbox are not yet shown to be
-    // enough for a read-only review.
-    read_only: None,
+    read_only: Some(&[
+        Refusal {
+            says: "Install bubblewrap",
+            advice: "Grok Build needs `bubblewrap` for its sandbox, and it is not installed here",
+        },
+        Refusal {
+            says: "bwrap:",
+            advice: "Grok Build cannot start its sandbox here. In a container, Docker needs the option `--security-opt seccomp=unconfined`, and Podman on a machine with SELinux may need `--security-opt label=disable`",
+        },
+    ]),
     cloud: &[],
     installer: Installer::Script {
         // It puts the CLI in `$GROK_HOME` (`~/.grok`) and links it in

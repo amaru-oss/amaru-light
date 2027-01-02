@@ -168,7 +168,7 @@ function GatewayCard({ server: s }: { server: McpServer }) {
       <p className="text-label font-normal text-muted-foreground">
         While Wanaku is on, every agent reaches every enabled HTTP server through it, whatever its
         role, and Wanaku records each call. Two servers with a tool of the same name share one
-        namespace: the first keeps the name. Kimi Code and Grok Build take no MCP servers yet.
+        namespace: the first keeps the name. Kimi Code takes no MCP servers yet.
       </p>
     </Card>
   )

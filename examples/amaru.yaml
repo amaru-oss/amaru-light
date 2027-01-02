@@ -20,8 +20,8 @@ web:
 # Wanaku (https://github.com/wanaku-ai/wanaku), the MCP gateway: while it is
 # on, every enabled HTTP MCP server is a Wanaku forward, and every agent
 # reaches them through one entry, <mcp_url>/<namespace>/mcp, with each call
-# in Wanaku's audit log. Stdio servers then reach no agent, and Kimi Code and
-# Grok Build take no MCP servers from Amaru yet. It is off by default; the container runs
+# in Wanaku's audit log. Stdio servers then reach no agent, and Kimi Code
+# takes no MCP servers from Amaru yet. It is off by default; the container runs
 # Wanaku and turns it on with AMARU_WANAKU=1, and AMARU_WANAKU=0 turns it off.
 # AMARU_WANAKU_UI_PORT overrides ui_port and AMARU_WANAKU_UI_URL overrides
 # ui_url.

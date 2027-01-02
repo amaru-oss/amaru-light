@@ -492,3 +492,50 @@ fn bob_takes_no_other_servers() {
     assert_eq!(keys, ["docs", "playwright"]);
     assert!(out.skipped[0].1.contains("only the Wanaku gateway"));
 }
+
+#[test]
+fn grok_gets_a_project_file_with_references() {
+    let out = grok(
+        &[
+            stdio("playwright", &[("TOKEN", "${GH_TOKEN}")]),
+            http("github", &[("Authorization", "Bearer ${GH_TOKEN}")]),
+        ],
+        true,
+    );
+    assert!(out.args.is_empty() && out.skipped.is_empty());
+    let (path, file) = &out.files[0];
+    assert_eq!(path, GROK_FILE);
+    let lines = [
+        "[mcp_servers]",
+        r#""playwright" = {"command" = "npx", "args" = ["-y", "@playwright/mcp"], "env" = {"TOKEN" = "${GH_TOKEN}"}}"#,
+        r#""github" = {"url" = "https://mcp.example.test/mcp", "headers" = {"Authorization" = "Bearer ${GH_TOKEN}"}}"#,
+    ];
+    assert_eq!(file.lines().collect::<Vec<_>>(), lines);
+}
+
+#[test]
+fn grok_trusts_the_folder_for_the_turn_and_leaves_out_other_clis_servers() {
+    let env = [
+        ("GROK_CLAUDE_MCPS_ENABLED", "0"),
+        ("GROK_CURSOR_MCPS_ENABLED", "0"),
+        ("GROK_FOLDER_TRUST", "0"),
+    ];
+    let servers = [http("wanaku", &[])];
+    assert_eq!(grok(&servers, true).env, map(&env));
+    assert_eq!(grok(&servers, false).env, map(&env[2..]), "the user's stay");
+}
+
+#[test]
+fn grok_without_servers_does_not_trust_the_project() {
+    // So also when the repository tracks the file: its servers stay out.
+    let out = grok(&[], true);
+    assert!(out.files.is_empty());
+    assert!(!out.env.contains_key(GROK_TRUST));
+}
+
+#[test]
+fn grok_keeps_a_dollar_that_names_no_secret() {
+    let out = grok(&[run("x", &["$HOME/a", "a$${KEY}"])], true);
+    let file = &out.files[0].1;
+    assert!(file.contains(r#"["$$HOME/a", "a$$${KEY}"]"#), "{file}");
+}

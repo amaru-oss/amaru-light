@@ -2505,7 +2505,7 @@ async fn api(world: &World, method: &str, path: &str, body: &Value) -> u16 {
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_profile_gives_its_agent_exactly_its_mcp_servers() {
-    for driver in ["claude", "opencode", "omp"] {
+    for driver in ["claude", "opencode", "omp", "grok"] {
         let mut world = World::new(&Setup { driver, ..DEFAULT }).await;
         world.start();
         engineer_with_mcp_servers(&world, driver).await;
@@ -2669,7 +2669,7 @@ async fn lab_profile_with_its_key(world: &World) {
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn with_wanaku_every_agent_reaches_its_mcp_servers_through_the_gateway() {
-    for driver in ["claude", "opencode", "bob", "omp"] {
+    for driver in ["claude", "opencode", "bob", "omp", "grok"] {
         let setup = Setup {
             driver,
             daemon: "wanaku: {enabled: true, api_url: \"{wanaku}\", mcp_url: \"http://127.0.0.1:18081\"}\n",
@@ -7662,6 +7662,11 @@ const BOB_REVIEWS: Setup = Setup {
     ..DEFAULT
 };
 
+const GROK_REVIEWS: Setup = Setup {
+    extra_agents: "  second: {driver: grok, command: \"{bin}\", args: [\"--always-approve\"]}\n",
+    ..BOB_REVIEWS
+};
+
 fn reviewer(verdict: &str, review: &str) -> Value {
     json!({ "when": "review_pr", "verdict": verdict, "review": review })
 }
@@ -8072,6 +8077,36 @@ async fn a_reviewer_without_a_sandbox_stops_the_review_and_says_what_to_do() {
     assert!(args(0).contains("--restricted"), "{}", args(0));
     let profile = "default_permissions=";
     assert!(args(1).contains(profile), "{}", args(1));
+    check_invariants(&world);
+}
+
+/// Grok Build reviews in its own sandbox, without the rights its runtime has
+/// for other work. Where the sandbox does not start, the review stops and says
+/// what to do.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn grok_reviews_with_read_only_rights() {
+    let mut world = World::new(&GROK_REVIEWS).await;
+    let pr = me_opens_a_pull_request(&world).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    world.start();
+    world.wait_for(pr, "DONE").await;
+    assert_eq!(reviews_by_the_bot(&world, pr).len(), 1);
+    let turns = world.turns();
+    assert_eq!(turns[0]["driver"], "grok");
+    let args = turns[0]["args"].to_string();
+    assert!(args.contains(r#""--sandbox","strict""#), "{args}");
+    assert!(!args.contains("--always-approve"), "{args}");
+    check_invariants(&world);
+
+    let mut world = World::new(&GROK_REVIEWS).await;
+    let refused = "error: this sandbox could not enforce its deny list on Linux: bwrap exec failed: No such file or directory (os error 2). Install bubblewrap with `apt install -y bubblewrap`.";
+    world.scenario(&json!({ "turns": [{ "when": "review_pr", "stderr": refused }] }));
+    let reason = blocked_review(&mut world).await;
+    for part in ["bubblewrap", "pr_review.access"] {
+        assert!(reason.contains(part), "{reason}");
+    }
+    assert_eq!(world.turns().len(), 1, "it is not tried again");
     check_invariants(&world);
 }
 

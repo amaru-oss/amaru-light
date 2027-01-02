@@ -58,7 +58,9 @@ impl Driver {
             // Claude Code has a `-p` too, but not `--stdin` after it, and not
             // Grok's `streaming-json`.
             Some("-p") if args.get(1).is_some_and(|a| a == "--stdin") => Self::Kimi,
-            Some("-p") if args.iter().any(|a| a == "streaming-json") => Self::Grok,
+            Some("-p" | "--prompt-file") if args.iter().any(|a| a == "streaming-json") => {
+                Self::Grok
+            }
             Some("whoami") => Self::Grok,
             _ => Self::Claude,
         }
@@ -298,8 +300,12 @@ fn read_prompt() -> Result<String> {
 
 /// The MCP servers the daemon gave the turn, by name, as the CLI reads
 /// them: Claude Code's `--mcp-config` file, OpenCode's inline config,
-/// IBM Bob's user-wide settings; `null` when there is none.
+/// IBM Bob's user-wide settings, Grok Build's project file; `null` when there
+/// is none.
 fn mcp_servers(driver: Driver, args: &[String]) -> Value {
+    if driver == Driver::Grok {
+        return grok_servers();
+    }
     let config = match driver {
         Driver::Claude => std::fs::read_to_string(".amaru/mcp.json").ok(),
         Driver::Omp => std::fs::read_to_string(".omp/mcp.json").ok(),
@@ -320,6 +326,22 @@ fn mcp_servers(driver: Driver, args: &[String]) -> Value {
         Driver::Omp => only_named(&config["mcpServers"], args),
         _ => config["mcpServers"].clone(),
     }
+}
+
+/// The servers of Grok Build's project file, each as the TOML of its line. Like
+/// the real one, it reads them only in a folder it trusts.
+fn grok_servers() -> Value {
+    if std::env::var("GROK_FOLDER_TRUST").as_deref() != Ok("0") {
+        return Value::Null;
+    }
+    let Ok(file) = std::fs::read_to_string(".grok/config.toml") else {
+        return Value::Null;
+    };
+    let servers = file.lines().filter_map(|l| l.split_once(" = "));
+    servers
+        .map(|(key, table)| (key.trim_matches('"').to_owned(), json!(table)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// The servers `--only-mcp` leaves, as omp applies it: it drops empty names, and

@@ -1381,10 +1381,11 @@ async fn ensure_rerere(mirror: &Path) -> Result<()> {
 }
 
 /// Paths Amaru writes into a worktree that must never land in a commit: the
-/// agent's result directory, and omp's MCP file, which sits in the worktree
-/// (not under `.amaru/`) and is written and removed around each omp turn.
-/// Not all of `.omp/`, since a repository may track its own omp config.
-const EXCLUDED: [&str; 2] = [".amaru/", ".omp/mcp.json"];
+/// agent's result directory, and the MCP files of omp and Grok Build, which sit
+/// in the worktree (not under `.amaru/`) and are written and removed around each
+/// of their turns. Not all of `.omp/` or `.grok/`, since a repository may track
+/// its own configuration there.
+const EXCLUDED: [&str; 3] = [".amaru/", ".omp/mcp.json", ".grok/config.toml"];
 
 /// Keep Amaru's own files out of commits in every worktree.
 async fn exclude_amaru(mirror: &Path) -> Result<()> {
