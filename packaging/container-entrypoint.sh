@@ -26,17 +26,17 @@ if [ -z "${AMARU_CONFIG:-}" ]; then
     export AMARU_LISTEN="${AMARU_LISTEN:-0.0.0.0:8765}"
 fi
 
-# Settings as code: what these files name is stored each time the daemon
-# starts, so an image that brings them wins over a change on the web page. A
-# file that cannot be applied stops the start, before any ticket runs on
-# other settings than it asks for.
+# Settings as code: each time the daemon starts, what changed in these files
+# since the last start is stored. A change on the web page stays until the
+# image brings another value for that setting. A file that cannot be applied
+# stops the start, before any ticket runs on other settings than it asks for.
 case " $* " in
 *" serve "*)
     if [ -f /config/amaru-config.yaml ]; then
         if [ -f /config/project.yaml ]; then
-            /app/bin/amaru config apply /config/amaru-config.yaml /config/project.yaml
+            /app/bin/amaru config apply --changes /config/amaru-config.yaml /config/project.yaml
         else
-            /app/bin/amaru config apply /config/amaru-config.yaml
+            /app/bin/amaru config apply --changes /config/amaru-config.yaml
         fi
     fi
     ;;

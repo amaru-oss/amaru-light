@@ -9,7 +9,7 @@ mod adopt;
 mod transfer;
 
 pub use adopt::{adopt, deprecation};
-pub use transfer::{Applied, Document, apply, export};
+pub use transfer::{Applied, Document, Said, apply, apply_changes, export};
 
 use crate::{
     agents::{AgentKey, InUse},

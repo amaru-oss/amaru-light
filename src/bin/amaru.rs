@@ -177,6 +177,10 @@ enum ConfigCommand {
         /// Check the files and list the changes, and keep none.
         #[arg(long)]
         dry_run: bool,
+        /// Take only what changed in the files since they were last applied
+        /// with this option, and keep what was set on the web page meanwhile.
+        #[arg(long)]
+        changes: bool,
     },
 }
 
@@ -275,18 +279,32 @@ async fn operate(svc: &Services, command: Command) -> Result<()> {
 }
 
 fn transfer(svc: &Services, command: ConfigCommand) -> Result<()> {
-    let (files, dry_run) = match command {
+    let (files, dry_run, changes) = match command {
         ConfigCommand::Export => {
             print!("{}", configure::export(&svc.store)?);
             return Ok(());
         }
-        ConfigCommand::Apply { files, dry_run } => (files, dry_run),
+        ConfigCommand::Apply {
+            files,
+            dry_run,
+            changes,
+        } => (files, dry_run, changes),
     };
     let documents: Vec<Document> = files
         .iter()
         .map(|f| Document::read(f))
         .collect::<Result<_>>()?;
-    let applied = configure::apply(svc, &documents, dry_run)?;
+    let applied = if changes {
+        configure::apply_changes(svc, &documents, dry_run)?
+    } else {
+        configure::apply(svc, &documents, dry_run)?
+    };
+    report(&applied, dry_run);
+    Ok(())
+}
+
+/// Say what an apply did, or would do.
+fn report(applied: &configure::Applied, dry_run: bool) {
     for change in &applied.changes {
         println!("{change}");
     }
@@ -300,7 +318,6 @@ fn transfer(svc: &Services, command: ConfigCommand) -> Result<()> {
             println!("applied; a running daemon takes it on SIGHUP or at its next start");
         }
     }
-    Ok(())
 }
 
 /// Get the guard's model before any work starts. A guard that is not ready

@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const POLICY: &str = "policy";
 const SETUP: &str = "setup";
 const ADOPTED: &str = "adopted";
+const APPLIED: &str = "applied_settings";
 
 /// How a column holds a setting.
 #[derive(Clone, Copy)]
@@ -647,6 +648,16 @@ impl Store {
 
     pub fn save_adopted(&self, adopted: &Adopted) -> Result<()> {
         self.set_setting(ADOPTED, adopted)
+    }
+
+    /// What the settings files said when they were last applied with
+    /// `amaru config apply --changes`.
+    pub fn applied_settings(&self) -> Result<BTreeMap<String, Value>> {
+        self.setting(APPLIED)
+    }
+
+    pub fn save_applied_settings(&self, said: &BTreeMap<String, Value>) -> Result<()> {
+        self.set_setting(APPLIED, said)
     }
 
     /// Since when `repo` reviews every pull request people open: older ones

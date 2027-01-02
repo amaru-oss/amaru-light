@@ -1,6 +1,6 @@
 # The image applies this file, then project.yaml, each time the bot starts
-# (`amaru config apply`): what they name is set as it is here, also after a
-# change on the web page. What they leave out can be set there.
+# (`amaru config apply --changes`). A setting changed on the web page stays
+# until a new image has another value for it here.
 
 policy:
   poll_interval: 60s
