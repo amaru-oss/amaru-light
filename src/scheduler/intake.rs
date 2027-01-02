@@ -128,6 +128,22 @@ async fn release_if_left(
     svc.store.release_held(ticket.id)
 }
 
+/// Whether the account is known to lack the Write role that claims need in a
+/// project with shared claims. Each issue would then block on its claim, with
+/// a comment and perhaps the blocked label, which then keeps the installations
+/// that may claim it off it too: the intake starts none. The access check tells
+/// people why; the rights are learned once, and again at each access check.
+async fn cannot_claim(svc: &Services, project: &ProjectSettings) -> bool {
+    if !project.intake.shared_claims || !svc.below_write(&project.repo).await {
+        return false;
+    }
+    log(&format!(
+        "{}: no issue is claimed: intake.shared_claims needs the Write role there",
+        project.repo
+    ));
+    true
+}
+
 impl Scheduler {
     /// Claim the failed builds, and new issues for the free worker slots.
     pub(super) async fn claim_new(&self) -> Result<()> {
@@ -176,6 +192,9 @@ impl Scheduler {
         // for a free slot anyway.
         let budget = self.budget()?;
         if budget == 0 {
+            return Ok(milestone.is_some());
+        }
+        if cannot_claim(&svc, project).await {
             return Ok(milestone.is_some());
         }
         match self.selected(project, milestone).await {

@@ -8808,21 +8808,39 @@ async fn shared_claims_without_write_access_start_no_work() {
         ..DEFAULT
     };
     let mut world = World::new(&setup).await;
+    let labelled = world.hub.open_issue("me/app", issue("Fix it", &["amaru"]));
+    let labelled = labelled.unwrap();
     world.start();
     let number = claim_by_hand(&world, "Add a feature").await;
     let ticket = world.wait_for(number, "BLOCKED").await;
     let reason = ticket["reason"].as_str().unwrap_or_default();
     assert!(reason.contains("needs the Write role"), "{reason}");
+    // The intake starts nothing: the labelled issue would block on its claim
+    // too, with a comment and a label.
+    assert!(
+        !has_ticket(&world, labelled).await,
+        "#{labelled} was claimed"
+    );
+    let log = world.log();
+    assert!(log.contains("no issue is claimed"), "{log}");
+    let item = world.hub.item("me/app", labelled).unwrap();
+    assert_eq!(bot_comments(&item).count(), 0);
     assert!(world.turns().is_empty(), "{:#?}", world.turns());
+    let checks = claims_checked(&world).await;
+    assert!(checks.contains("needs the Write role"), "{checks}");
+    check_invariants(&world);
+}
+
+/// The access checks of the project, once they have checked the claims.
+async fn claims_checked(world: &World) -> String {
     let mut checks = String::new();
     for _ in 0..60 {
-        let (_, info) = api_json(&world, "GET", "/api/info").await;
+        let (_, info) = api_json(world, "GET", "/api/info").await;
         checks = info["projects"][0]["access"]["checks"].to_string();
         if checks.contains("github:claims") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    assert!(checks.contains("needs the Write role"), "{checks}");
-    check_invariants(&world);
+    checks
 }

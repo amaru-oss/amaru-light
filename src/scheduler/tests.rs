@@ -3894,3 +3894,27 @@ async fn the_intake_asks_nothing_of_claims_without_the_setting() {
     assert_eq!(claimed(&fake), [1]);
     assert!(fake.forge.state().claim_calls.is_empty());
 }
+
+/// Without the Write role no claim can be made: the intake starts nothing,
+/// instead of blocking each issue with a comment and a label in turn.
+#[tokio::test]
+async fn the_intake_claims_nothing_without_the_right_to_make_claims() {
+    let fake = Fake::with_project("", SHARED).await;
+    {
+        let mut forge = fake.forge.state();
+        forge.pushable_repos = vec!["other/repo".into()];
+        forge.triage_repos = vec!["me/app".into()];
+    }
+    for number in 1..=3 {
+        fake.forge.update_issue(number, |_| {});
+    }
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    for _ in 0..3 {
+        Box::pin(settle(&scheduler)).await;
+    }
+    assert_eq!(states(&fake), []);
+    let forge = fake.forge.state();
+    assert!(forge.comments.is_empty(), "{:?}", forge.comments);
+    assert!(forge.labels.is_empty(), "{:?}", forge.labels);
+    assert!(forge.claim_calls.is_empty(), "{:?}", forge.claim_calls);
+}
