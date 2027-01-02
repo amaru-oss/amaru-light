@@ -444,6 +444,11 @@ pub struct ForgeState {
     pub access_waits: usize,
     /// How many of the next reads of a pull request fail, as GitHub's 502.
     pub pr_failures: usize,
+    /// How many of the next listings of the open pull requests fail, as
+    /// GitHub's 502.
+    pub listing_failures: usize,
+    /// How many times the open pull requests were listed.
+    pub listings: usize,
     /// The error `remove_label` fails with, as for a bot without triage
     /// rights.
     pub remove_label_error: Option<String>,
@@ -1101,7 +1106,12 @@ impl Forge for FakeForge {
         Ok(self.pr_for(index))
     }
     async fn open_pulls(&self, _: &str) -> Result<Vec<Pull>> {
-        let state = self.state();
+        let mut state = self.state();
+        state.listings += 1;
+        if state.listing_failures > 0 {
+            state.listing_failures -= 1;
+            bail!("HTTP 502: Bad gateway");
+        }
         Ok(state.pulls.iter().filter(|p| p.open).cloned().collect())
     }
     async fn closed_pulls(&self, _: &str) -> Result<Vec<Pull>> {
@@ -2022,6 +2032,7 @@ impl Fake {
                 body: "It parses.".into(),
                 author: "contributor".into(),
                 base_ref: "main".into(),
+                head_ref: branch.clone(),
                 created_at: chrono::Utc::now().to_rfc3339(),
                 ..Pull::default()
             });

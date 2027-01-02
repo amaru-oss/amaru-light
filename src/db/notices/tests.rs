@@ -135,6 +135,28 @@ async fn tells_of_costs_cron_jobs_and_settings_by_kind() {
     assert_eq!(told(&mut reader).await, [Notice::Config { what }]);
 }
 
+/// An open page reloads the dispatch rules when another one saves them: each
+/// of its actions sends the whole list, which would put back what it missed.
+#[tokio::test]
+async fn tells_of_changed_dispatch_rules() {
+    use crate::db::dispatch::{DispatchRule, PullEvent, RuleAction};
+    let (_dir, store) = store();
+    let mut reader = store.changes().read(None);
+    let rule = DispatchRule {
+        id: None,
+        event: PullEvent::Opened,
+        label: None,
+        authors: Vec::new(),
+        include_drafts: false,
+        base: None,
+        action: RuleAction::Takeover,
+        enabled: true,
+    };
+    store.set_dispatch_rules("me/app", &[rule]).unwrap();
+    let what = Config::Workflows;
+    assert_eq!(told(&mut reader).await, [Notice::Config { what }]);
+}
+
 /// Clearing a limit deletes its row, so there is no key left to read.
 #[tokio::test]
 async fn tells_of_a_usage_limit_when_it_is_hit_and_when_it_is_cleared() {

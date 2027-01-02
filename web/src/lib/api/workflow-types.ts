@@ -214,6 +214,32 @@ export interface Mapping {
   workflow_id: string
 }
 
+/** What a pull request shows that a dispatch rule answers. */
+export type DispatchEvent = 'opened' | 'pushed' | 'labeled' | 'ready_for_review'
+
+/** What a dispatch rule does with a pull request it matches. */
+export type DispatchAction = 'babysit' | 'takeover' | 'ignore'
+
+/**
+ * A rule that adopts, or leaves alone, a project's open pull requests when one
+ * shows `event` and passes the filters. A project's rules go in order: the
+ * first enabled rule that matches decides.
+ */
+export interface DispatchRule {
+  /** Absent or null for a rule not saved yet. */
+  id?: number | null
+  event: DispatchEvent
+  /** Required for `labeled`; otherwise a "has this label" filter. */
+  label?: string | null
+  /** Logins; empty is anyone. */
+  authors: string[]
+  include_drafts: boolean
+  /** The base branch the pull request must target; null is any. */
+  base?: string | null
+  action: DispatchAction
+  enabled: boolean
+}
+
 export type RunStatus = 'running' | 'suspended' | 'succeeded' | 'failed' | 'cancelled'
 export type StepStatus = 'pending' | 'running' | 'waiting' | 'done' | 'failed' | 'cancelled'
 export type OutcomeKind =

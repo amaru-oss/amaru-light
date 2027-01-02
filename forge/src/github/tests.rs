@@ -30,7 +30,7 @@ body=$(case "$*" in
   (*"pulls/40") echo '{"number":40,"title":"Add it","body":null,"state":"closed","draft":false,"user":null,"labels":[],"base":{"ref":"main"},"head":{"sha":"fee"},"created_at":"2026-01-03T00:00:00Z"}' ;;
   (*"pulls -f state=closed -f sort=updated -f direction=desc"*) echo '[{"number":42,"title":"Fix","state":"closed","labels":[{"name":"backport/3.x"}],"base":{"ref":"main"},"head":{"sha":"dad"},"merged_at":"2026-01-04T00:00:00Z","merge_commit_sha":"beef"},{"number":43,"title":"No","state":"closed","labels":[],"base":{"ref":"main"},"head":{"sha":"bad"},"merged_at":null,"merge_commit_sha":"f00"}]' ;;
   (*"pulls/42/commits"*) echo '[{"sha":"dad","commit":{"author":{"name":"Ann","email":"ann@example.com","date":"2026-01-03T00:00:00Z"}}}]' ;;
-  (*"pulls -f state=open"*) echo '[{"number":41,"title":"Parse","body":"It parses","state":"open","draft":true,"user":{"login":"ann"},"labels":[{"name":"needs-review"}],"base":{"ref":"dev"},"head":{"sha":"cab"},"created_at":"2026-01-02T00:00:00Z","requested_reviewers":[{"login":"bob"}],"requested_teams":[{"slug":"core"}]}]' ;;
+  (*"pulls -f state=open"*) echo '[{"number":41,"title":"Parse","body":"It parses","state":"open","draft":true,"user":{"login":"ann"},"labels":[{"name":"needs-review"}],"base":{"ref":"dev"},"head":{"sha":"cab","ref":"parse"},"created_at":"2026-01-02T00:00:00Z","requested_reviewers":[{"login":"bob"}],"requested_teams":[{"slug":"core"}]}]' ;;
   (*"pulls/30") echo '{"number":30,"html_url":"u","state":"open","review_comments":2,"head":{"sha":"abc"}}' ;;
   (*"pulls/31") echo '{"number":31,"html_url":"u31","state":"open","head":{"sha":"def"}}' ;;
   (*) echo '{}' ;;
@@ -888,7 +888,7 @@ impl GitHubApi for Pages {
             .skip((page - 1) * size)
             .take(size)
             .map(|id| {
-                serde_json::json!({ "id": id, "body": "b", "user": { "login": "me" },
+                serde_json::json!({ "id": id, "number": id, "body": "b", "user": { "login": "me" },
                     "state": "COMMENTED", "conclusion": "failure" })
             })
             .collect();
@@ -927,6 +927,20 @@ async fn reads_every_page_of_reviews_comments_and_checks() {
     let comments = gh.all_comments("me/app", 1).await.unwrap();
     assert_eq!(comments.len(), 201);
     assert_eq!(comments[200].id, "201");
+}
+
+/// Dispatch rules compare every open pull request with the last listing: one
+/// left out past the first page would read as opened once it comes back.
+#[tokio::test]
+async fn lists_every_page_of_open_pull_requests() {
+    let (gh, pages) = paged(201);
+    let open = gh.open_pulls("me/app").await.unwrap();
+    assert_eq!(open.len(), 201);
+    assert_eq!(open[200].number, 201);
+    let asked = lock(&pages.asked);
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    let open_only = |r: &Request| r.fields.contains(&("state", "open".into()));
+    assert!(asked.iter().all(open_only), "{asked:?}");
 }
 
 /// Each later page keeps the filter of the first, and a short list costs one
@@ -1081,6 +1095,7 @@ async fn reads_the_pull_requests_people_open() {
         author: "ann".into(),
         labels: vec!["needs-review".into()],
         base_ref: "dev".into(),
+        head_ref: "parse".into(),
         head_sha: "cab".into(),
         created_at: "2026-01-02T00:00:00Z".into(),
         requested_reviewers: vec!["bob".into()],

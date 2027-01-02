@@ -278,6 +278,16 @@ const SCREENS: Screen[] = [
     path: '/#/projects/acme/widgets/workflows',
     setup: changeAssignment,
   },
+  {
+    name: 'workflow-dispatch-rules',
+    path: '/#/projects/acme/widgets/workflows',
+    setup: (page) => page.getByRole('list', { name: 'Dispatch rules' }).scrollIntoViewIfNeeded(),
+  },
+  {
+    name: 'workflow-dispatch-rule-dialog',
+    path: '/#/projects/acme/widgets/workflows',
+    setup: editDispatchRule,
+  },
 ]
 
 interface Screen {
@@ -380,6 +390,12 @@ async function changeAssignment(page: Page) {
   const reviews = page.getByRole('region', { name: 'Pull requests to review' })
   await reviews.getByRole('button', { name: 'Add a label' }).click()
   await reviews.getByPlaceholder('label').last().fill('docs')
+}
+
+/** Edit the labeled dispatch rule: its dialog, filled in. */
+async function editDispatchRule(page: Page) {
+  await page.getByRole('button', { name: 'Edit rule 2' }).click()
+  await page.getByRole('dialog', { name: 'Edit the dispatch rule' }).waitFor()
 }
 
 /** Open the drawer of the condition branch that uses a CEL expression. */

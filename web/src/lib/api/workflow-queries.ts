@@ -4,12 +4,14 @@ import {
   keepPreviousData,
   queryOptions,
   useMutation,
+  useQuery,
   useQueryClient,
   type QueryClient,
 } from '@tanstack/react-query'
 import { api } from './client'
 import { ON_DEMAND } from './queries'
 import type {
+  DispatchRule,
   Graph,
   Intervention,
   Issue,
@@ -30,6 +32,7 @@ export const wfKeys = {
   list: (repo: string) => ['workflows', 'list', repo] as const,
   workflow: (id: string) => ['workflows', id] as const,
   mappings: (repo: string) => ['workflows', 'mappings', repo] as const,
+  dispatchRules: (repo: string) => ['workflows', 'dispatch-rules', repo] as const,
   runs: ['runs'] as const,
   activeRuns: ['runs', 'active'] as const,
   workflowRuns: ['runs', 'workflow'] as const,
@@ -55,6 +58,15 @@ export const mappingsQuery = (repo: string) =>
     queryKey: wfKeys.mappings(repo),
     queryFn: () => api.get<Mapping[]>(`/api/projects/workflows?repo=${enc(repo)}`),
   })
+
+/** A project's dispatch rules, in the order they are tried. */
+export const dispatchRulesQuery = (repo: string) =>
+  queryOptions({
+    queryKey: wfKeys.dispatchRules(repo),
+    queryFn: () => api.get<DispatchRule[]>(`/api/projects/dispatch-rules?repo=${enc(repo)}`),
+  })
+
+export const useDispatchRules = (repo: string) => useQuery(dispatchRulesQuery(repo))
 
 /** A project's runs that are going, to count them by workflow. */
 export const activeRunsQuery = (repo: string) =>
@@ -182,6 +194,16 @@ export function useSetMappings(repo: string) {
       client.setQueryData(wfKeys.mappings(repo), mappings)
       refreshWorkflows(client)
     },
+  })
+}
+
+/** Replace a project's dispatch rules with `rules`, in that order. */
+export function useSaveDispatchRules(repo: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (rules: DispatchRule[]) =>
+      api.put<DispatchRule[]>('/api/projects/dispatch-rules', { repo, rules }),
+    onSuccess: (rules) => client.setQueryData(wfKeys.dispatchRules(repo), rules),
   })
 }
 

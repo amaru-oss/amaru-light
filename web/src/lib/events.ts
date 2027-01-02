@@ -55,6 +55,12 @@ function followUp(p: Record<string, unknown>): string {
   return `Dismissed a review note, ${asked}`
 }
 
+/** What a dispatch rule answered: "labeled amaru-adopt", "opened". */
+function dispatchedOn(p: Record<string, unknown>): string {
+  const event = str(p.event).replace(/_/g, ' ') || '?'
+  return p.label ? `${event} ${str(p.label)}` : event
+}
+
 function str(value: unknown): string {
   if (typeof value === 'string') return value
   if (value === null || value === undefined) return ''
@@ -136,6 +142,8 @@ export function describe(e: TicketEvent, zone: string): EventView {
       return v('state', `${p.from ? `${stateLabel(str(p.from))} → ` : ''}${stateLabel(str(p.to))}`)
     case 'CLAIMED':
       return v('state', `Claimed (${str(p.origin) || '?'})`)
+    case 'DISPATCHED':
+      return v('state', `Adopted by a dispatch rule (${dispatchedOn(p)})`)
     case 'CREATED': {
       // A discussion's opening message from the user: shown like guidance, not
       // folded away as bookkeeping. The title is the question, the topic detail.

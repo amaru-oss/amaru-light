@@ -38,6 +38,7 @@ import { relative, stamp } from '@/lib/format'
 import { useTimeZone } from '@/lib/time-zone'
 import { assignedTo } from '@/lib/workflows'
 import { AssignmentCard } from './assignment-card'
+import { DispatchRulesCard } from './dispatch-rules-card'
 import { NewWorkflowDialog } from './new-workflow-dialog'
 import { RenameWorkflowDialog } from './rename-workflow-dialog'
 import { StartRunDialog } from './start-run-dialog'
@@ -260,11 +261,15 @@ function Assigned() {
   )
 }
 
-/** Which workflow runs what, and the project's workflows. Runs belong to their tickets. */
+/**
+ * Which workflow runs what, which pull requests the project adopts, and the
+ * project's workflows. Runs belong to their tickets.
+ */
 export function WorkflowsTab() {
   return (
     <div className="flex flex-col gap-6">
       <Assigned />
+      <DispatchRulesCard />
       <WorkflowsCard />
     </div>
   )

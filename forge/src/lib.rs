@@ -139,6 +139,8 @@ pub struct Pull {
     pub labels: Vec<String>,
     /// The branch it merges into.
     pub base_ref: String,
+    /// The branch it merges from, in whichever repository holds it.
+    pub head_ref: String,
     pub head_sha: String,
     /// When it was opened, as an RFC 3339 time.
     pub created_at: String,
