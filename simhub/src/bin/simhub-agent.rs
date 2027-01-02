@@ -328,20 +328,31 @@ fn mcp_servers(driver: Driver, args: &[String]) -> Value {
     }
 }
 
-/// The servers of Grok Build's project file, each as the TOML of its line. Like
-/// the real one, it reads them only in a folder it trusts.
+/// The servers Grok Build reaches: those the user gave Claude Code, unless that
+/// is switched off, and those of its project file, each as the TOML of its line.
+/// Like the real one, it reads the project's only in a folder it trusts.
 fn grok_servers() -> Value {
-    if std::env::var("GROK_FOLDER_TRUST").as_deref() != Ok("0") {
-        return Value::Null;
+    let is_off = |name: &str| std::env::var(name).as_deref() == Ok("0");
+    let mut servers = serde_json::Map::new();
+    if !is_off("GROK_CLAUDE_MCPS_ENABLED")
+        && let Ok(home) = std::env::var("HOME")
+        && let Ok(file) = std::fs::read_to_string(format!("{home}/.claude.json"))
+        && let Ok(config) = serde_json::from_str::<Value>(&file)
+    {
+        servers.extend(
+            config["mcpServers"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
     }
-    let Ok(file) = std::fs::read_to_string(".grok/config.toml") else {
-        return Value::Null;
-    };
-    let servers = file.lines().filter_map(|l| l.split_once(" = "));
-    servers
-        .map(|(key, table)| (key.trim_matches('"').to_owned(), json!(table)))
-        .collect::<serde_json::Map<_, _>>()
-        .into()
+    if is_off("GROK_FOLDER_TRUST")
+        && let Ok(file) = std::fs::read_to_string(".grok/config.toml")
+    {
+        let lines = file.lines().filter_map(|l| l.split_once(" = "));
+        servers.extend(lines.map(|(key, table)| (key.trim_matches('"').to_owned(), json!(table))));
+    }
+    servers.into()
 }
 
 /// The servers `--only-mcp` leaves, as omp applies it: it drops empty names, and

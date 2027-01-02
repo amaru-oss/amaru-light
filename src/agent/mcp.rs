@@ -2,9 +2,10 @@
 //!
 //! Values keep their `${NAME}` references wherever the CLI can fill them
 //! in from its environment, which already holds the secrets: Claude Code
-//! and Grok Build read `${NAME}`, OpenCode `{env:NAME}`, IBM Bob `${env:NAME}`, and Codex takes the names of
-//! the variables. A value the CLI cannot take that way is filled in here
-//! and passed as an environment variable of the CLI, never as an argument.
+//! reads `${NAME}`, Grok Build `$${NAME}` (see [`grok_server`]), OpenCode
+//! `{env:NAME}`, IBM Bob `${env:NAME}`, and Codex takes the names of the
+//! variables. A value the CLI cannot take that way is filled in here and
+//! passed as an environment variable of the CLI, never as an argument.
 
 use crate::{
     mcp::{self, McpArgs, McpLaunch, McpServerSpec, McpSet, McpTransport, Part},
@@ -487,15 +488,16 @@ pub fn grok(servers: &[McpLaunch], exclusive: bool) -> McpArgs {
     out
 }
 
-/// A server as Grok Build reads it. It fills `${NAME}` in from its environment,
-/// and would take a plain `$NAME` for a variable too, so other dollars are
-/// doubled.
+/// A server as Grok Build reads it. It fills in `${NAME}` and `$NAME` from its
+/// environment, and makes `$$` a dollar, twice over (grok 2.0.31). So a dollar
+/// of the text is written as four, and a secret is left to the second time: the
+/// first would fill in what looks like a variable in the secret's own value.
 fn grok_server(spec: &McpServerSpec) -> String {
     let value = |text: &str| {
         let parts = mcp::parts(text).unwrap_or_else(|_| vec![Part::Text(text)]);
         let parts = parts.into_iter().map(|part| match part {
-            Part::Text(t) => t.replace('$', "$$"),
-            Part::Secret(name) => format!("${{{name}}}"),
+            Part::Text(t) => t.replace('$', "$$$$"),
+            Part::Secret(name) => format!("$${{{name}}}"),
         });
         toml(&parts.collect::<String>())
     };

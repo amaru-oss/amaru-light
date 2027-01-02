@@ -507,8 +507,8 @@ fn grok_gets_a_project_file_with_references() {
     assert_eq!(path, GROK_FILE);
     let lines = [
         "[mcp_servers]",
-        r#""playwright" = {"command" = "npx", "args" = ["-y", "@playwright/mcp"], "env" = {"TOKEN" = "${GH_TOKEN}"}}"#,
-        r#""github" = {"url" = "https://mcp.example.test/mcp", "headers" = {"Authorization" = "Bearer ${GH_TOKEN}"}}"#,
+        r#""playwright" = {"command" = "npx", "args" = ["-y", "@playwright/mcp"], "env" = {"TOKEN" = "$${GH_TOKEN}"}}"#,
+        r#""github" = {"url" = "https://mcp.example.test/mcp", "headers" = {"Authorization" = "Bearer $${GH_TOKEN}"}}"#,
     ];
     assert_eq!(file.lines().collect::<Vec<_>>(), lines);
 }
@@ -533,9 +533,49 @@ fn grok_without_servers_does_not_trust_the_project() {
     assert!(!out.env.contains_key(GROK_TRUST));
 }
 
+/// `text` with its variables filled in and `$$` made a dollar, once. Grok Build
+/// does this twice with each value of a server (seen with grok 2.0.31).
+fn filled_by_grok(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some(after) = rest.strip_prefix('$') {
+            out.push('$');
+            rest = after;
+            continue;
+        }
+        let known = [
+            ("{KEY}", "k$HOME-$$-${KEY}"),
+            ("{HOME}", "/home/me"),
+            ("HOME", "/home/me"),
+        ];
+        match known.iter().find(|(name, _)| rest.starts_with(name)) {
+            Some((name, value)) => {
+                out.push_str(value);
+                rest = &rest[name.len()..];
+            }
+            None => out.push('$'),
+        }
+    }
+    out + rest
+}
+
 #[test]
-fn grok_keeps_a_dollar_that_names_no_secret() {
-    let out = grok(&[run("x", &["$HOME/a", "a$${KEY}"])], true);
-    let file = &out.files[0].1;
-    assert!(file.contains(r#"["$$HOME/a", "a$$${KEY}"]"#), "{file}");
+fn grok_gets_dollars_and_secrets_as_they_are_meant() {
+    let secret = "k$HOME-$$-${KEY}";
+    for (given, meant) in [
+        ("$HOME/a", "$HOME/a".to_owned()),
+        ("$$HOME/a", "$$HOME/a".to_owned()),
+        ("5$", "5$".to_owned()),
+        ("Bearer ${KEY}", format!("Bearer {secret}")),
+        ("a$${KEY}", format!("a${secret}")),
+    ] {
+        let server = http("x", &[("X-Key", given)]);
+        let file = grok(&[server], true).files.remove(0).1;
+        let (_, value) = file.split_once(r#""X-Key" = ""#).unwrap();
+        let (value, _) = value.split_once('"').unwrap();
+        assert_eq!(filled_by_grok(&filled_by_grok(value)), meant, "{value}");
+    }
 }
