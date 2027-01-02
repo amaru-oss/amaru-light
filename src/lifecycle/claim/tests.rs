@@ -73,6 +73,9 @@ async fn a_ticket_stops_before_any_turn_when_another_installation_holds_its_issu
     let fake = shared().await;
     let claim = theirs("github-1");
     fake.forge.state().claims.insert(key("github-1"), claim);
+    // The winner works on the issue.
+    let working = (1, crate::lifecycle::WORKING_LABEL.to_owned());
+    fake.forge.state().labels.push(working.clone());
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::Cancelled);
     let reason = ticket.reason.as_deref();
@@ -83,12 +86,12 @@ async fn a_ticket_stops_before_any_turn_when_another_installation_holds_its_issu
     assert!(fake.prompts().is_empty(), "no agent turn");
     assert_eq!(ticket.claim, None);
     assert!(events(&fake, &ticket).contains(&"CLAIM_LOST".to_owned()));
-    // Nothing is said or labelled on the issue, which is theirs, and their
-    // claim stays.
+    // Nothing is said or labelled on the issue, which is theirs: their
+    // working label and their claim stay.
     release_claims(&fake.svc, &[]).await.unwrap();
     let forge = fake.forge.state();
     assert!(forge.comments.is_empty(), "{:?}", forge.comments);
-    assert!(forge.labels.is_empty(), "{:?}", forge.labels);
+    assert_eq!(forge.labels, [working]);
     assert_eq!(forge.claims[&key("github-1")], theirs("github-1"));
     let calls = ["create me/app github-1", "read me/app github-1"];
     assert_eq!(forge.claim_calls, calls);
@@ -396,4 +399,34 @@ async fn a_merged_ticket_lets_its_claim_go_once_its_issue_closes() {
     let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
     assert_eq!(stored.claim, None);
     assert!(events(&fake, &stored).contains(&"CLAIM_RELEASED".to_owned()));
+}
+
+/// A ticket with work here that loses its claim is blocked, but the working
+/// label on the issue is the winner's now, also when this ticket put one on
+/// in its first run: it stays.
+#[tokio::test]
+async fn a_ticket_blocked_by_a_lost_claim_leaves_the_winners_working_label() {
+    let fake = shared().await;
+    let stored = retried_during_release(&fake).await;
+    assert!(
+        stored
+            .labels
+            .iter()
+            .any(|l| l == crate::lifecycle::WORKING_LABEL)
+    );
+    fake.forge
+        .state()
+        .claims
+        .insert(key("github-1"), theirs("github-1"));
+    let working = (1, crate::lifecycle::WORKING_LABEL.to_owned());
+    fake.forge.state().labels.push(working.clone());
+    let ticket = drive(&fake, stored).await;
+    assert_eq!(ticket.state, State::Blocked, "{:?}", ticket.reason);
+    assert!(fake.forge.state().labels.contains(&working));
+    assert!(
+        !ticket
+            .labels
+            .iter()
+            .any(|l| l == crate::lifecycle::WORKING_LABEL)
+    );
 }

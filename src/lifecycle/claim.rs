@@ -10,7 +10,7 @@
 //! closes that issue, so its ref keeps the other installations off it until a
 //! person releases it (`amaru claims release`).
 
-use super::{Job, Services, blocked};
+use super::{Job, Services, WORKING_LABEL, blocked};
 use crate::db::Conflict;
 use crate::{
     forge::{
@@ -123,7 +123,7 @@ impl Job<'_> {
                 Some(held) if held.installation == claim.installation => {
                     self.log(&format!("holds the claim {} already", claim.name));
                 }
-                Some(held) => return Box::pin(self.lose_claim(&held)).await.map(|()| false),
+                Some(held) => return self.lose_claim(&held).map(|()| false),
                 // Released between the two calls: the next try may win it.
                 None => bail!("the claim {} of {repo} went as it was read", claim.name),
             },
@@ -132,11 +132,11 @@ impl Job<'_> {
     }
 
     /// Another installation, or a person, holds the issue. A ticket that has
-    /// not started stops before any work, without a word on the issue, which
-    /// is theirs: it is cancelled as a person's cancel ends it. One with work
+    /// not started stops before any work, without a word or a label on the
+    /// issue, which is theirs: it is only cancelled. One with work
     /// here already ([`started_here`](Self::started_here)) is blocked with the
     /// holder's name instead, so that a person decides whose work goes on.
-    async fn lose_claim(&mut self, held: &Claim) -> Result<()> {
+    fn lose_claim(&mut self, held: &Claim) -> Result<()> {
         let holder = if held.holder.is_empty() {
             "someone else"
         } else {
@@ -150,6 +150,9 @@ impl Job<'_> {
         let reason = format!("claimed by {holder}{since}");
         let payload = json!({ "claim": held.name, "holder": held.holder, "since": held.since });
         self.note_event("CLAIM_LOST", &payload);
+        // A working label on the issue is the winner's now, also when this
+        // ticket put one on in an earlier run: it stays when this one stops.
+        self.ticket.labels.retain(|l| l != WORKING_LABEL);
         if self.started_here()? {
             self.log(&format!("{reason}, with work here already; blocked"));
             return Err(blocked(format!(
@@ -159,9 +162,11 @@ impl Job<'_> {
                 self.project.repo, held.name
             )));
         }
+        // Not started: no run to end and no worktree to remove, and nothing
+        // on the issue is this ticket's.
         self.log(&format!("{reason}; stopped"));
         self.ticket.reason = Some(reason);
-        Box::pin(self.end_cancelled()).await
+        self.transition(State::Cancelled)
     }
 
     /// Whether the ticket has work here: a worktree, a workflow run, or a

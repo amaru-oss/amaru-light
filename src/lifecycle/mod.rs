@@ -1132,10 +1132,12 @@ async fn say_why(
     Ok(())
 }
 
-/// Take the working label off what `ticket` worked on. A review never puts it
-/// on: a pull request that has it got it from someone else.
+/// Take the working label off what `ticket` worked on, when the ticket put it
+/// on (`Ticket::labels`). A label it did not put on is someone else's: a
+/// review never puts it on, and a ticket that lost the issue's claim to
+/// another installation (`intake.shared_claims`) leaves the winner's label.
 async fn drop_working_label(svc: &Services, ticket: &Ticket) {
-    if ticket.goal() != Goal::Review {
+    if ticket.labels.iter().any(|l| l == WORKING_LABEL) {
         try_unlabel(svc, ticket, WORKING_LABEL).await;
     }
 }
