@@ -538,7 +538,7 @@ async fn lists_omp_as_an_available_cli_installed_with_bun() {
         omp["install_command"]
             .as_str()
             .unwrap()
-            .starts_with("bun install --global")
+            .ends_with("&& bun install --global @oh-my-pi/pi-coding-agent'")
     );
 }
 

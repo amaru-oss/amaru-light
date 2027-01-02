@@ -76,8 +76,10 @@ runtimes:
   #     CLOUD_ML_REGION: global
   #     # GOOGLE_APPLICATION_CREDENTIALS: /path/to/service-account.json
   # oh-my-pi (omp). It installs with bun (`bun install --global
-  # @oh-my-pi/pi-coding-agent`), not npm, so the daemon's user needs bun with
-  # ~/.bun/bin on PATH. Its default approval mode is `yolo`, so it needs no
+  # @oh-my-pi/pi-coding-agent`), not npm. The Agents page gets bun from npm
+  # first where it is missing. ~/.bun/bin must be on the daemon's PATH, and so
+  # must ~/.local/bin when bun comes from npm; both are in the container image.
+  # Its default approval mode is `yolo`, so it needs no
   # unattended flags; sign in with an API key in `env` (keep the value in
   # Secrets). The daemon itself passes `--mode json`, `--model` and `--resume`,
   # and `--only-mcp` on every turn, so omp reaches only the MCP servers Amaru

@@ -119,8 +119,8 @@ RUN chmod +x entrypoint \
 
 ENV HOME=/home/amaru
 # Agent CLIs installed from the web page land in ~/.local, on the home
-# volume, and come first.
-ENV PATH=/home/amaru/.local/bin:$PATH
+# volume, and come first. oh-my-pi installs with bun, which has its own folder.
+ENV PATH=/home/amaru/.local/bin:/home/amaru/.bun/bin:$PATH
 USER amaru
 VOLUME ["/data"]
 # The web interface. Without AMARU_WEB_TOKEN, the daemon prints a token at
