@@ -52,7 +52,8 @@ pub enum RuleAction {
     Babysit,
     /// Adopt it and go on in a pull request of the bot's.
     Takeover,
-    /// Leave it, and try no later rule: it excludes what a later rule takes.
+    /// Leave it, and try no later rule on the events of this poll: a later
+    /// event, such as a label added, can match another rule.
     Ignore,
 }
 

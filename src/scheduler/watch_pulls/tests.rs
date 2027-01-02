@@ -10,6 +10,12 @@ use std::sync::Arc;
 /// No pull request adopted.
 const NONE: [u64; 0] = [];
 
+/// The rule that decides `change` of `pull` when it is the only change.
+fn rule_for(rules: &[DispatchRule], pull: &Pull, change: &Change) -> Option<DispatchRule> {
+    let found = candidates(rules, pull, std::slice::from_ref(change));
+    found.into_iter().next().map(|(rule, _)| rule)
+}
+
 fn pull(number: u64) -> Pull {
     Pull {
         number,
@@ -128,6 +134,30 @@ fn the_first_rule_that_matches_decides() {
         "a disabled rule is skipped"
     );
     assert!(rule_for(&rules, &bob, &Change::of(PullEvent::Pushed)).is_none());
+}
+
+#[test]
+fn rule_order_decides_whatever_order_the_changes_came_in() {
+    let ignore = labeled_rule("do-not-touch", RuleAction::Ignore);
+    let rules = [ignore, rule(PullEvent::Opened, RuleAction::Takeover)];
+    let opened = pull(1);
+    let found = candidates(&rules, &opened, &changes(None, &opened));
+    let found: Vec<_> = found.iter().map(|(r, c)| (r.action, c.event)).collect();
+    assert_eq!(found, [(RuleAction::Takeover, PullEvent::Opened)]);
+    let marked = Pull {
+        labels: vec!["do-not-touch".into()],
+        ..pull(1)
+    };
+    let found = candidates(&rules, &marked, &changes(None, &marked));
+    let found: Vec<_> = found.iter().map(|(r, c)| (r.action, c.event)).collect();
+    assert_eq!(
+        found,
+        [
+            (RuleAction::Ignore, PullEvent::Labeled),
+            (RuleAction::Takeover, PullEvent::Opened)
+        ],
+        "the rules in their order, though opened comes first"
+    );
 }
 
 #[test]
@@ -385,6 +415,42 @@ async fn an_ignore_rule_keeps_a_later_rule_from_adopting() {
     fake.push_pull(302, "b.txt", "b").await;
     scheduler.dispatch_pulls().await.unwrap();
     assert_eq!(adopted(&fake), [302]);
+}
+
+/// An ignore rule on a label holds a pull request opened with it, though
+/// the event of the rule under it, opened, comes first.
+#[tokio::test]
+async fn an_ignore_rule_on_a_label_holds_a_pull_request_opened_with_it() {
+    let fake = Fake::new("").await;
+    let ignore = labeled_rule("do-not-touch", RuleAction::Ignore);
+    let rules = [ignore, rule(PullEvent::Opened, RuleAction::Takeover)];
+    let scheduler = watching(&fake, &rules, &[]).await;
+    fake.push_pull(301, "a.txt", "a").await;
+    fake.update_pull(301, |p| p.labels = vec!["do-not-touch".into()]);
+    scheduler.dispatch_pulls().await.unwrap();
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(adopted(&fake), NONE);
+}
+
+/// An ignore rule on who opened a pull request holds it, though a label it
+/// was opened with matches the rule under it.
+#[tokio::test]
+async fn an_ignore_rule_on_the_author_holds_the_labels_it_was_opened_with() {
+    let fake = Fake::new("").await;
+    let ignore = DispatchRule {
+        authors: vec!["dependabot[bot]".into()],
+        ..rule(PullEvent::Opened, RuleAction::Ignore)
+    };
+    let takeover = labeled_rule("dependencies", RuleAction::Takeover);
+    let scheduler = watching(&fake, &[ignore, takeover], &[]).await;
+    fake.push_pull(301, "a.txt", "a").await;
+    fake.update_pull(301, |p| {
+        p.author = "dependabot[bot]".into();
+        p.labels = vec!["dependencies".into()];
+    });
+    scheduler.dispatch_pulls().await.unwrap();
+    scheduler.dispatch_pulls().await.unwrap();
+    assert_eq!(adopted(&fake), NONE);
 }
 
 #[tokio::test]

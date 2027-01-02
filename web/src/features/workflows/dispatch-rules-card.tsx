@@ -177,8 +177,9 @@ export function DispatchRulesCard() {
           <CardTitle>Dispatch rules</CardTitle>
           <CardDescription>
             Adopt the project&apos;s open pull requests when one shows an event and matches. The
-            first enabled rule that matches decides; an ignore rule keeps a pull request from the
-            rules under it. Amaru never adopts its own pull requests.
+            first enabled rule that matches one of the events seen at a check decides. An ignore
+            rule covers only those events: a label added later can match another rule. Amaru never
+            adopts its own pull requests.
           </CardDescription>
         </div>
         {/* Only once the list is known: a save sends the whole list. */}

@@ -28,7 +28,8 @@ export const ACTIONS: readonly { value: DispatchAction; label: string; descripti
   {
     value: 'ignore',
     label: 'Ignore',
-    description: 'Leave it alone, whatever a later rule says',
+    description:
+      'Leave it alone for now: a later event, such as a new label, can match another rule',
   },
 ]
 

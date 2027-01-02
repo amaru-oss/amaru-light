@@ -1,6 +1,8 @@
 //! Dispatch rules at work: watch the open pull requests of each project that
 //! has rules, tell what happened to them since the last poll, and adopt those
-//! that a rule takes, through the same claim as a person's.
+//! that a rule takes, through the same claim as a person's. Over all that
+//! happened to one pull request since the last poll, the first rule that
+//! takes one of its events decides.
 //!
 //! Only what the list of open pull requests says is read: one request a page,
 //! which GitHub answers from its cache while nothing changed, and none for a
@@ -165,13 +167,19 @@ fn matches(rule: &DispatchRule, pull: &Pull, change: &Change) -> bool {
         && rule.base.as_ref().is_none_or(|b| *b == pull.base_ref)
 }
 
-/// The first rule that takes `change` of `pull`: it decides, even to ignore it.
-pub(super) fn rule_for<'a>(
-    rules: &'a [DispatchRule],
+/// The rules that take one of `changes` of `pull`, in their order, each with
+/// the first change it takes. The first decides, even to ignore it, whatever
+/// order the changes came in.
+pub(super) fn candidates(
+    rules: &[DispatchRule],
     pull: &Pull,
-    change: &Change,
-) -> Option<&'a DispatchRule> {
-    rules.iter().find(|r| matches(r, pull, change))
+    changes: &[Change],
+) -> Vec<(DispatchRule, Change)> {
+    let taken = |r: &DispatchRule| changes.iter().find(|c| matches(r, pull, c));
+    rules
+        .iter()
+        .filter_map(|r| taken(r).map(|c| (r.clone(), c.clone())))
+        .collect()
 }
 
 /// Why `pull` is the bot's own, which no rule adopts: its branch is one the
@@ -199,6 +207,9 @@ enum Acted {
     /// To tell again at the next poll: this poll claimed enough, the claim
     /// failed, or a review ticket holds the pull request for now.
     Again,
+    /// The babysit the rule asks for is refused: the next rule that takes
+    /// the pull request decides.
+    Refused,
 }
 
 /// Why a rule leaves a pull request.
@@ -392,11 +403,8 @@ impl Scheduler {
         for pull in &pulls {
             let was = before.get(&pull.number);
             let mut now = Some(Seen::of(pull));
-            for change in changes(was, pull) {
-                if let Acted::Again = self.act(turn, pull, &change).await? {
-                    now = was.cloned();
-                    break;
-                }
+            if let Acted::Again = self.decide(turn, pull, &changes(was, pull)).await? {
+                now = was.cloned();
             }
             if now.as_ref() != was {
                 // Its changes are over: what failed on them is not counted on.
@@ -411,11 +419,27 @@ impl Scheduler {
         Ok(seen)
     }
 
-    /// Adopt `pull` if the first rule that takes `change` says to.
-    async fn act(&self, turn: &mut Turn<'_>, pull: &Pull, change: &Change) -> Result<Acted> {
-        let Some(rule) = rule_for(&turn.rules, pull, change) else {
-            return Ok(Acted::Done);
-        };
+    /// Act on `changes` of `pull` as the first rule that takes one of them
+    /// says: rule order decides, not the order of the events. Only a refused
+    /// babysit goes on to the next rule, so that a takeover may still run.
+    async fn decide(&self, turn: &mut Turn<'_>, pull: &Pull, changes: &[Change]) -> Result<Acted> {
+        for (rule, change) in candidates(&turn.rules, pull, changes) {
+            match self.act(turn, pull, &rule, &change).await? {
+                Acted::Refused => {}
+                acted => return Ok(acted),
+            }
+        }
+        Ok(Acted::Done)
+    }
+
+    /// Adopt `pull` as `rule`, which takes `change`, says to.
+    async fn act(
+        &self,
+        turn: &mut Turn<'_>,
+        pull: &Pull,
+        rule: &DispatchRule,
+        change: &Change,
+    ) -> Result<Acted> {
         let what = turn.name(pull.number, change);
         if rule.action.adopt_mode().is_none() {
             log(&format!("{what}: a dispatch rule ignores it"));
@@ -450,7 +474,7 @@ impl Scheduler {
         if watch.refused.contains(attempt) {
             let why = "the bot cannot push to it at this head";
             log(&format!("{what}: not adopted: {why}"));
-            return Some(Acted::Done);
+            return Some(Acted::Refused);
         }
         let given_up = watch.failed.get(attempt).is_some_and(|&t| t >= MAX_TRIES);
         given_up.then_some(Acted::Done)
@@ -465,7 +489,7 @@ impl Scheduler {
             Claim::Made => Acted::Done,
             Claim::Refused => {
                 watch.refused.insert(attempt);
-                Acted::Done
+                Acted::Refused
             }
             Claim::Failed if tries < MAX_TRIES => {
                 watch.failed.insert(attempt, tries);
