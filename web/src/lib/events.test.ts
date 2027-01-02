@@ -680,4 +680,10 @@ it('reads a merge inside the fork and a fork pull request left open', () => {
   expect(open.tone).toBe('bad')
   expect(open.text).toBe("Could not close the fork's pull request bot/app#12: it is still open")
   expect(open.detail).toBe('HTTP 502')
+  const issue = describe(event('FORK_ISSUE_NOT_CLOSED', { issue: 'bot/app#1', error: 'HTTP 502' }))
+  expect(issue.tone).toBe('bad')
+  expect(issue.text).toBe(
+    'Could not close the fork issue bot/app#1 after the merge upstream: close it by hand',
+  )
+  expect(issue.detail).toBe('HTTP 502')
 })

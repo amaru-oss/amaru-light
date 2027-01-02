@@ -301,8 +301,22 @@ impl Job<'_> {
     }
 
     /// Tell the upstream issue about the upstream pull request: not `again`
-    /// when an earlier attempt did (see [`Self::finish_promotion`]).
+    /// when an earlier attempt did (see [`Self::finish_promotion`]). A
+    /// courtesy, as the pull request says `Fixes #N` already: an issue that
+    /// refuses comments (a locked one) refuses them at every retry, and must
+    /// not keep the ticket from its review. Another failure may pass, and the
+    /// step is tried again.
     async fn tell_upstream_issue(&self, upstream: u64, again: bool) -> Result<()> {
+        match self.note_upstream_issue(upstream, again).await {
+            Err(e) if super::rerun::refused(&e) => {
+                self.log(&format!("cannot tell the upstream issue, going on: {e:#}"));
+                Ok(())
+            }
+            told => told,
+        }
+    }
+
+    async fn note_upstream_issue(&self, upstream: u64, again: bool) -> Result<()> {
         let item = self.ticket.upstream_issue().map(|number| ForgeItem {
             repo: self.project.repo.clone(),
             number,
@@ -417,12 +431,27 @@ impl Job<'_> {
         let body = self
             .svc
             .redact_outgoing(&self.ticket, "pull request", &body)?;
+        let title = self.upstream_pr_title(drafts);
+        let title = self
+            .svc
+            .redact_outgoing(&self.ticket, "pull request title", &title)?;
         Ok(NewPullRequest {
             branch: branch.to_owned(),
             base: self.project.base_branch.clone(),
-            title: self.pr_title(),
+            title,
             body,
         })
+    }
+
+    /// The upstream pull request's title: for a fork issue, the approved
+    /// title of the upstream issue, not the fork issue's, which may be an
+    /// internal note.
+    fn upstream_pr_title(&self, drafts: &Drafts) -> String {
+        let approved = drafts.upstream_title.as_deref().map(str::trim);
+        match approved.filter(|t| !t.is_empty()) {
+            Some(title) if matches!(self.ticket.kind, Kind::Fork(_)) => title.to_owned(),
+            _ => self.pr_title(),
+        }
     }
 
     /// Close the fork pull request the upstream one replaces: see

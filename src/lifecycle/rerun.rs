@@ -182,7 +182,8 @@ fn already_running(e: &anyhow::Error) -> bool {
 
 /// Whether the forge will not repeat the run however often it is asked: the
 /// token lacks the permission, or the run is too old or gone. A rate limit,
-/// which GitHub also answers with 403, passes.
+/// which GitHub also answers with 403, passes. Promotion asks it about a
+/// comment the same way (a locked issue).
 pub(super) fn refused(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Refused>().is_some_and(|r| {
         matches!(r.status, 403 | 404 | 410 | 422)

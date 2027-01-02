@@ -107,6 +107,8 @@ fn assert_upstream_issue(fake: &Fake) {
     let body = &issue.body;
     assert!(body.starts_with("The app lacks the feature."), "{body}");
     assert!(body.contains(MARKER), "{body}");
+    // The approved title of the upstream issue, not the fork issue's.
+    assert_eq!(forge.prs[1].title, "Add the feature");
     let upstream = &forge.prs[1].body;
     let opens = "Adds the feature.\n\nFixes #50\n";
     assert!(upstream.starts_with(opens), "{upstream}");
@@ -131,6 +133,40 @@ async fn promoting_a_fork_issue_opens_the_upstream_issue_and_closes_the_fork_one
     assert_eq!(told.last().unwrap(), "Merged upstream in me/app#101.");
     let state = fake.forge.state();
     assert!(!state.repo_issues[0].1.open, "the fork issue is closed");
+}
+
+/// Promote fork issue #1 with `DRAFT`, then merge upstream with the calls
+/// `failing` once: the ticket, done.
+async fn merged_upstream_failing(fake: &Fake, failing: &[&'static str]) -> Ticket {
+    let ticket = promote_with(fake, &in_review(fake).await, DRAFT).await;
+    assert!(ticket.promoted(), "{:?}", ticket.reason);
+    fake.forge.merge().await;
+    fake.forge.state().fail_once.extend_from_slice(failing);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::Done);
+    ticket
+}
+
+#[tokio::test]
+async fn a_failed_comment_does_not_keep_the_fork_issue_open() {
+    let fake = fork_issues().await;
+    Box::pin(merged_upstream_failing(&fake, &["comment"])).await;
+    let state = fake.forge.state();
+    assert!(!state.repo_issues[0].1.open, "the fork issue is closed");
+}
+
+#[tokio::test]
+async fn a_fork_issue_left_open_after_the_merge_is_told_on_the_timeline() {
+    let fake = fork_issues().await;
+    let ticket = Box::pin(merged_upstream_failing(&fake, &["close_issue"])).await;
+    assert!(fake.forge.state().repo_issues[0].1.open);
+    let events = fake
+        .svc
+        .store
+        .events_of_kind(ticket.id, "FORK_ISSUE_NOT_CLOSED");
+    let events = events.unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].payload["issue"], "bot/app#1");
 }
 
 /// The upstream issue's title and body are the agent's drafts: a secret they

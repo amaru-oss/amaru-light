@@ -218,6 +218,12 @@ export function describe(e: TicketEvent, zone: string): EventView {
         'bad',
         `Pull request ${str(p.repo)}#${str(p.pr)} was merged inside the fork, which takes nothing upstream: press Promote, and reset the fork's base branch to upstream's`,
       )
+    case 'FORK_ISSUE_NOT_CLOSED':
+      return v(
+        'bad',
+        `Could not close the fork issue ${str(p.issue)} after the merge upstream: close it by hand`,
+        { detail: str(p.error) || undefined },
+      )
     case 'FORK_PR_NOT_CLOSED':
       return v('bad', `Could not close the fork's pull request ${str(p.pr)}: it is still open`, {
         detail: str(p.error) || undefined,

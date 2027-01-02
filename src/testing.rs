@@ -514,11 +514,13 @@ pub struct ForgeState {
     /// Fork branches `sync_fork` brought up to upstream, as `(fork, branch)`.
     pub synced_forks: Vec<(String, String)>,
     /// Calls that fail once, as a daemon that stops at that point sees it:
-    /// `open_pr`, `close_pr`, `comment` and `open_issue` fail before they
+    /// `open_pr`, `close_pr`, `comment`, `open_issue` and `close_issue` fail before they
     /// act, `open_pr:after`, `close_pr:after`, `comment:after` and
     /// `open_issue:after` after (the answer was lost). The comment `close_pr`
     /// posts fails with `close_pr`.
     pub fail_once: Vec<&'static str>,
+    /// Issues that refuse comments, as GitHub refuses them on a locked one.
+    pub locked_issues: Vec<(String, u64)>,
 }
 
 /// A pull request the forge knows about, opened outside Amaru, with the title
@@ -973,6 +975,13 @@ impl TicketSource for FakeForge {
         {
             let mut state = self.state();
             state.connected()?;
+            let locked = |(r, n): &(String, u64)| r.eq_ignore_ascii_case(repo) && *n == number;
+            if state.locked_issues.iter().any(locked) {
+                bail!(Refused {
+                    status: 403,
+                    message: "Unable to create comment because issue is locked.".into(),
+                });
+            }
             state.comments.push((number, body.into()));
             state.commented.push((repo.to_owned(), number, body.into()));
         }
@@ -1414,6 +1423,7 @@ impl Forge for FakeForge {
     /// project's (see `ForgeState::repo_issues`) is closed there, never the
     /// project's issue with the same number.
     async fn close_issue(&self, repo: &str, number: u64) -> Result<()> {
+        self.fault("close_issue")?;
         let mut state = self.state();
         let other = state
             .repo_issues

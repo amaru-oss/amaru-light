@@ -951,8 +951,9 @@ async fn tell_fork_issue_closed(svc: &Services, ticket: &Ticket) {
 /// A fork issue's work merged upstream: close the fork issue, which no pull
 /// request closes (`Kind::stays_open`), with a link to the upstream pull
 /// request. Only a promoted ticket: an analysis of a fork issue is done too,
-/// and leaves it open. The ticket is done already, so a failure is only
-/// logged.
+/// and leaves it open. The ticket is done already: a comment that fails does
+/// not keep the issue open, and a close that fails is told on the ticket's
+/// timeline (`FORK_ISSUE_NOT_CLOSED`) for the person to close it.
 async fn close_fork_issue(svc: &Services, ticket: &Ticket) {
     let Kind::Fork(fork) = &ticket.kind else {
         return;
@@ -960,14 +961,22 @@ async fn close_fork_issue(svc: &Services, ticket: &Ticket) {
     let Some(pr) = ticket.pr().filter(|_| ticket.promoted()) else {
         return;
     };
+    let reference = ticket.reference();
     let note = format!("Merged upstream in {}#{}.", pr.repo, pr.number);
-    let closed = match super::comment_on(svc, ticket, &note).await {
-        Ok(()) => svc.forge.close_issue(fork, ticket.number).await,
-        Err(e) => Err(e),
-    };
     crate::scheduler::log_err(
-        closed,
-        &format!("{}: cannot close the fork issue", ticket.reference()),
+        super::comment_on(svc, ticket, &note).await,
+        &format!("{reference}: cannot comment on the fork issue"),
+    );
+    let Err(e) = svc.forge.close_issue(fork, ticket.number).await else {
+        return;
+    };
+    crate::scheduler::log(&format!("{reference}: cannot close the fork issue: {e:#}"));
+    let issue = format!("{fork}#{}", ticket.number);
+    let payload = json!({ "issue": issue, "error": format!("{e:#}") });
+    crate::scheduler::log_err(
+        svc.store
+            .event(ticket.id, "FORK_ISSUE_NOT_CLOSED", &payload),
+        &format!("{reference}: cannot record the fork issue left open"),
     );
 }
 

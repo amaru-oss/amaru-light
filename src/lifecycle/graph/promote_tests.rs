@@ -253,6 +253,21 @@ async fn promotes_once_when(fault: &'static str) {
     assert!(promotion.fork_pr_closed && promotion.announced, "{fault}");
 }
 
+/// The note on the upstream issue is a courtesy: an issue locked since the
+/// work started does not keep the promoted ticket from its review.
+#[tokio::test]
+async fn a_locked_upstream_issue_does_not_hold_the_promotion() {
+    let fake = fork_first().await;
+    let ticket = to_approval(&fake, &in_review(&fake).await).await;
+    fake.forge.state().locked_issues.push(("me/app".into(), 1));
+    let ticket = approve(&fake, &ticket).await;
+    assert!(ticket.promoted(), "{:?}", ticket.reason);
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(ticket.promotion().unwrap().announced);
+    let opened = "Amaru opened me/app#101 for this issue.";
+    assert!(fake.forge.state().comments.iter().all(|c| c.1 != opened));
+}
+
 #[tokio::test]
 async fn promotes_once_after_a_failure_at_each_forge_call() {
     let faults = [
